@@ -34,8 +34,7 @@ const resultFor = (match, playerId) => {
 const decidedMatches = matches =>
   (matches || []).filter(hasResult).sort(compareMatchChronology)
 
-/* AppContext guarda estas dos como mapas, no como listas: ratings es
-   { jugadorId: [filas] } y predictions es { partidoId: { usuarioId: fila } }.
+/* AppContext guarda ratings como mapa, no como lista: { jugadorId: [filas] }.
    Aceptar las dos formas evita que el panel reviente según de dónde vengan
    los datos. */
 const toRatingRows = ratings => {
@@ -43,16 +42,6 @@ const toRatingRows = ratings => {
   if (!ratings || typeof ratings !== 'object') return []
   return Object.entries(ratings).flatMap(([ratedPlayerId, rows]) =>
     (Array.isArray(rows) ? rows : []).map(row => ({ ratedPlayerId, ...row }))
-  )
-}
-
-const toPredictionRows = predictions => {
-  if (Array.isArray(predictions)) return predictions
-  if (!predictions || typeof predictions !== 'object') return []
-  return Object.entries(predictions).flatMap(([matchId, byUser]) =>
-    byUser && typeof byUser === 'object'
-      ? Object.entries(byUser).map(([userId, row]) => ({ matchId, userId, ...row }))
-      : []
   )
 }
 
@@ -122,7 +111,6 @@ export const buildStatsFacts = ({
   matches = [],
   allMatches,
   ratings,
-  predictions,
   attendance,
   timeFilter = 'all',
   userPlayerId = '',
@@ -257,11 +245,6 @@ export const buildStatsFacts = ({
     totalPartidos: chronological.length,
     partidos,
     calificaciones,
-    predicciones: toPredictionRows(predictions).map(prediction => ({
-      partido: fechaDe.get(prediction?.matchId) || prediction?.matchId || '',
-      quien: byId.has(prediction?.userId) ? nameOf(prediction.userId) : prediction?.userId || '',
-      eligio: prediction?.pick ?? prediction?.winner ?? null,
-    })),
     asistenciaProximo: attendance || null,
     parejas,
     duelos,

@@ -1,18 +1,18 @@
 /**
- * Matches Tab — what's next, what you still owe, then the history by month.
+ * Matches Tab — the next match, then every played match in one list.
  *
- * Top to bottom: your record, filters, the next match (predict), the matches
- * you still have to rate, and every played match as one compact row per month
- * that opens into its full report.
+ * One row per match, newest first, split only by year. A row says when, how
+ * much and whether you won; tapping it opens the full report. Admins set the
+ * result from the next match without opening the editor.
  */
 
 import { useApp } from '../../contexts'
 import { useMemo, useState } from 'react'
 import { AppIcon, AvatarImage, EmptyState, MatchShareCard } from '../common'
-import { isMatchPlayed } from '../../utils/matchConstants'
-
-// Months of history shown before "Ver partidos de …"
-const MONTHS_PER_PAGE = 2
+import { ResultSheet } from '../matchday/ResultSheet'
+import { getMatchStartDate, isMatchPlayed } from '../../utils/matchConstants'
+import { groupByYear, parseScore, recordFor, resultFor, scorePair, teamOf } from '../../utils/matchResult.js'
+import { buildTeamListMessage, copyText } from '../../utils/teamList.js'
 
 const POSITION_LABELS = {
   portero: 'Portero',
@@ -24,17 +24,12 @@ const POSITION_LABELS = {
   delantero: 'Delantero',
 }
 
-const RESULT_LETTER = { win: 'G', tie: 'E', loss: 'P' }
 const RESULT_TEXT = { win: 'Ganaste', tie: 'Empataste', loss: 'Perdiste' }
+const WINNER_TEXT = { white: 'Ganó Blanco', black: 'Ganó Negro', tie: 'Empate' }
 
 const capitalize = text => (text ? text.charAt(0).toUpperCase() + text.slice(1) : '')
 
 const toDate = dateStr => new Date(`${dateStr}T12:00:00`)
-
-const monthKey = dateStr => (dateStr || '').slice(0, 7)
-
-const monthLabel = dateStr =>
-  capitalize(toDate(dateStr).toLocaleDateString('es-ES', { month: 'long', year: 'numeric' }))
 
 // "Lunes 3 nov"
 const longDate = dateStr => {
@@ -44,8 +39,11 @@ const longDate = dateStr => {
   return `${capitalize(weekday)} ${date.getDate()} ${month}`
 }
 
-const shortWeekday = dateStr =>
-  toDate(dateStr).toLocaleDateString('es-ES', { weekday: 'short' }).replace('.', '')
+// "10 nov" — day and month, never the weekday: "MAR" read as March
+const shortDate = dateStr => {
+  const date = toDate(dateStr)
+  return `${date.getDate()} ${date.toLocaleDateString('es-ES', { month: 'short' }).replace('.', '').slice(0, 3)}`
+}
 
 // "Hoy", "Mañana", "En 6 días" — or null once the date has passed
 const countdownLabel = dateStr => {
@@ -58,49 +56,32 @@ const countdownLabel = dateStr => {
   return `En ${days} días`
 }
 
-const parseScoreValue = value => {
-  if (value === null || value === undefined || value === '') return null
-  const parsed = Number(value)
-  return Number.isFinite(parsed) ? parsed : null
-}
-
-// 'win' | 'tie' | 'loss' for a player who took part in a decided match, else null
-const resultFor = (match, playerId) => {
-  if (!playerId || !match?.winner) return null
-  const inWhite = match.teamWhite?.includes(playerId)
-  const inBlack = match.teamBlack?.includes(playerId)
-  if (!inWhite && !inBlack) return null
-  if (match.winner === 'tie') return 'tie'
-  return (match.winner === 'white') === inWhite ? 'win' : 'loss'
-}
-
 export const MatchesTab = ({
   onOpenRatingModal,
   onOpenEditMatch,
   onDeleteMatch,
   onToggleRatings,
-  onOpenPrediction,
-  canPredictMatch,
+  onSaveResult,
+  onNewMatch,
   triggerMVPConfetti,
 }) => {
   const {
     matches,
     ratings,
-    predictions,
     user,
     userPlayer,
     isAdmin,
     getPlayerName,
     getPlayerPhoto,
-    userLinks,
+    showToast,
   } = useApp()
 
   const [filter, setFilter] = useState('all')
   const [expandedId, setExpandedId] = useState(null)
-  // Matches whose lineups / predictions are open inside a card or report
+  // Matches whose lineups are open inside the upcoming card
   const [openLineups, setOpenLineups] = useState(new Set())
-  const [openPredictions, setOpenPredictions] = useState(new Set())
-  const [visibleMonths, setVisibleMonths] = useState(MONTHS_PER_PAGE)
+  // Match whose result is being typed in
+  const [resultTarget, setResultTarget] = useState(null)
   // Match currently open in the share-image sheet
   const [shareTarget, setShareTarget] = useState(null)
 
@@ -108,25 +89,6 @@ export const MatchesTab = ({
     const next = new Set(prev); next.has(id) ? next.delete(id) : next.add(id); return next
   })
   const toggleLineups = toggleIn(setOpenLineups)
-  const togglePredictions = toggleIn(setOpenPredictions)
-
-  const getPredictionBet = pred => pred?.lukCoinsBet ?? pred?.xpBet ?? 0
-  const getPredictionWin = pred => pred?.lukCoinsWin ?? pred?.potentialWin ?? 0
-  const getPredictionStatus = (pred, matchWinner) => {
-    if (!matchWinner) return 'pending'
-    if (matchWinner === 'tie') return 'void'
-    return pred?.prediction === matchWinner ? 'correct' : 'wrong'
-  }
-  const getPredictionUserName = (odedBy, predictionData) => {
-    const link = userLinks?.[odedBy]
-    if (link?.playerId) return getPlayerName(link.playerId)
-    if (link?.userName) return link.userName
-    if (link?.userEmail) return link.userEmail.split('@')[0]
-    if (predictionData?.userName) return predictionData.userName
-    if (predictionData?.userEmail) return predictionData.userEmail.split('@')[0]
-    if (odedBy) return odedBy.slice(0, 6)
-    return 'Usuario'
-  }
 
   const hasRated = (match, raterId) =>
     Object.values(ratings || {}).some(playerRatings =>
@@ -160,8 +122,8 @@ export const MatchesTab = ({
       .sort((a, b) => (b.rawAvg || parseFloat(b.avgRating) || 0) - (a.rawAvg || parseFloat(a.avgRating) || 0))
     const mvp = sortedByRating[0] || null
     const hasWinner = !!match?.winner
-    const scoreWhite = parseScoreValue(match.scoreWhite)
-    const scoreBlack = parseScoreValue(match.scoreBlack)
+    const scoreWhite = parseScore(match.scoreWhite)
+    const scoreBlack = parseScore(match.scoreBlack)
     const hasFinalScore = scoreWhite !== null && scoreBlack !== null
     const winnerTeam = match?.winner === 'white' ? (match.teamWhite || []) : match?.winner === 'black' ? (match.teamBlack || []) : []
     const loserTeam = match?.winner === 'white' ? (match.teamBlack || []) : match?.winner === 'black' ? (match.teamWhite || []) : []
@@ -184,24 +146,13 @@ export const MatchesTab = ({
         }
       }
     }
-    const matchPredictions = Object.values(predictions?.[match.id] || {})
-    const predictionSummary = hasWinner ? {
-      total: matchPredictions.length,
-      correct: match.winner === 'tie' ? 0 : matchPredictions.filter(p => p?.prediction === match.winner).length,
-      wrong: match.winner === 'tie' ? 0 : matchPredictions.length - matchPredictions.filter(p => p?.prediction === match.winner).length,
-      voided: match.winner === 'tie' ? matchPredictions.length : 0,
-      mvpHits: mvp?.playerId ? matchPredictions.filter(p => p?.predictedMvpId === mvp.playerId).length : 0,
-      exactScoreHits: hasFinalScore ? matchPredictions.filter(p =>
-        parseScoreValue(p?.predictedScoreWhite) === scoreWhite && parseScoreValue(p?.predictedScoreBlack) === scoreBlack
-      ).length : 0,
-    } : null
     const storyline = hasWinner ? (() => {
       if (match.winner === 'tie') return 'Partido parejo: terminó en empate.'
       if (ratingGap !== null && ratingGap >= 0.8) return 'La diferencia de rating del equipo ganador fue clara.'
       if (ratingGap !== null && ratingGap <= 0.25) return 'Partido cerrado: se definió por detalles.'
       return 'Resultado sólido con ventaja moderada del equipo ganador.'
     })() : null
-    return { mvp, bestPair, scoreWhite, scoreBlack, hasFinalScore, hasWinner, predictionSummary, storyline, winnerAvg, loserAvg, ratingGap, ranking: sortedByRating }
+    return { mvp, bestPair, scoreWhite, scoreBlack, hasFinalScore, hasWinner, storyline, winnerAvg, loserAvg, ratingGap, ranking: sortedByRating }
   }
 
   // ── Buckets ────────────────────────────────────────────────────────────────
@@ -231,44 +182,16 @@ export const MatchesTab = ({
     : []
   const toRateIds = new Set(toRate.map(m => m.id))
 
-  // Your record across every decided match you played, last 5 oldest → newest
-  const myRecord = useMemo(() => {
-    if (!userPlayer) return null
-    const results = played.map(m => resultFor(m, userPlayer)).filter(Boolean)
-    if (results.length === 0) return null
-    const count = r => results.filter(x => x === r).length
-    const wins = count('win'); const ties = count('tie'); const losses = count('loss')
-    return {
-      wins, ties, losses,
-      winRate: Math.round(((wins + ties * 0.5) / results.length) * 100),
-      last5: results.slice(0, 5).reverse(),
-    }
-  }, [played, userPlayer])
-
   const showUpcoming = filter !== 'pending'
   const visibleUpcoming = filter === 'mine' ? upcoming.filter(isMine) : upcoming
   const historyMatches = filter === 'pending'
-    ? []
-    : played.filter(m => !toRateIds.has(m.id) && (filter !== 'mine' || isMine(m)))
+    ? toRate
+    : filter === 'mine' ? played.filter(isMine) : played
+  const yearGroups = groupByYear(historyMatches)
 
-  // `played` is newest first, so consecutive matches share a month
-  const monthGroups = []
-  historyMatches.forEach(match => {
-    const key = monthKey(match.date)
-    let group = monthGroups[monthGroups.length - 1]
-    if (!group || group.key !== key) {
-      group = { key, label: monthLabel(match.date), matches: [] }
-      monthGroups.push(group)
-    }
-    group.matches.push(match)
-  })
-
-  const shownGroups = monthGroups.slice(0, visibleMonths)
-  const nextGroup = monthGroups[visibleMonths]
-
-  const selectFilter = id => {
-    setFilter(id)
-    setVisibleMonths(MONTHS_PER_PAGE)
+  const handleCopyList = async match => {
+    const ok = await copyText(buildTeamListMessage({ ...match, getPlayerName }))
+    showToast(ok ? 'success' : 'error', ok ? 'Lista copiada' : 'No se pudo copiar la lista')
   }
 
   // ── Pieces ─────────────────────────────────────────────────────────────────
@@ -317,54 +240,9 @@ export const MatchesTab = ({
     </div>
   )
 
-  const renderPredictions = match => (
-    <div className="predictions-grid">
-      {Object.entries(predictions[match.id] || {}).map(([odedBy, predictionData]) => {
-        const predictionValue = predictionData?.prediction
-        const status = getPredictionStatus(predictionData, match.winner)
-        const bet = getPredictionBet(predictionData)
-        const win = getPredictionWin(predictionData)
-        const predictedScoreWhite = parseScoreValue(predictionData?.predictedScoreWhite)
-        const predictedScoreBlack = parseScoreValue(predictionData?.predictedScoreBlack)
-        const hasPredictedScore = predictedScoreWhite !== null && predictedScoreBlack !== null
-        const predictedMvp = predictionData?.predictedMvpId ? getPlayerName(predictionData.predictedMvpId) : null
-        const isMe = user?.uid === odedBy
-        const name = getPredictionUserName(odedBy, predictionData)
-        return (
-          <div key={odedBy} className={`prediction-tile ${status}`}>
-            <div className="prediction-tile-header">
-              <span className="prediction-name">{name}</span>
-              {isMe && <span className="prediction-me">Tú</span>}
-            </div>
-            <div className="prediction-tile-body">
-              <span className={`prediction-team-chip ${predictionValue}`}>
-                {predictionValue === 'white' ? 'Equipo Blanco' : 'Equipo Negro'}
-              </span>
-              <span className="prediction-outcome">
-                {status === 'pending'
-                  ? `Pendiente · ${bet} LC`
-                  : status === 'void'
-                    ? 'Empate · Apuesta devuelta'
-                    : status === 'correct'
-                      ? `Ganó +${win} LC`
-                      : `Perdió -${bet} LC`}
-              </span>
-              {hasPredictedScore && (
-                <span className="prediction-extra-line">Marcador: {predictedScoreWhite} - {predictedScoreBlack}</span>
-              )}
-              {predictedMvp && (
-                <span className="prediction-extra-line">MVP probable: {predictedMvp}</span>
-              )}
-            </div>
-          </div>
-        )
-      })}
-    </div>
-  )
-
   const renderScore = (match, size = 'sm') => {
-    const scoreWhite = parseScoreValue(match.scoreWhite)
-    const scoreBlack = parseScoreValue(match.scoreBlack)
+    const scoreWhite = parseScore(match.scoreWhite)
+    const scoreBlack = parseScore(match.scoreBlack)
     const hasFinalScore = scoreWhite !== null && scoreBlack !== null
     const whiteState = match.winner === 'white' ? 'winner' : match.winner === 'black' ? 'loser' : ''
     const blackState = match.winner === 'black' ? 'winner' : match.winner === 'white' ? 'loser' : ''
@@ -385,10 +263,6 @@ export const MatchesTab = ({
     )
   }
 
-  const renderResultPill = result => result && (
-    <span className={`mh-result-pill ${result}`} title={RESULT_TEXT[result]}>{RESULT_LETTER[result]}</span>
-  )
-
   const renderTeamStack = (ids, align) => (
     <div className={`mh-stack ${align}`}>
       {ids.slice(0, 6).map(id => (
@@ -406,11 +280,11 @@ export const MatchesTab = ({
 
   const renderUpcomingCard = match => {
     const countdown = countdownLabel(match.date)
-    const myPrediction = user ? predictions[match.id]?.[user.uid] : null
-    const canPredict = user && userPlayer && !myPrediction && !match.winner && (canPredictMatch ? canPredictMatch(match) : true)
     const myTeam = match.teamWhite.includes(userPlayer) ? 'white' : match.teamBlack.includes(userPlayer) ? 'black' : null
     const lineupsOpen = openLineups.has(match.id)
-    const predictionCount = predictions[match.id] ? Object.keys(predictions[match.id]).length : 0
+    const kickoff = getMatchStartDate(match)
+    // From the matchday on, what's missing is the score
+    const needsResult = isAdmin && (countdown === 'Hoy' || (kickoff && kickoff < new Date()))
 
     return (
       <article key={match.id} className="mh-card mh-upcoming">
@@ -442,54 +316,20 @@ export const MatchesTab = ({
         {lineupsOpen && <div className="mh-card-section">{renderLineups(match)}</div>}
 
         <div className="mh-actions">
-          {canPredict ? (
-            <button className="mh-btn predict" onClick={() => onOpenPrediction(match)}>
-              <AppIcon name="target" size={15} /> Predecir resultado
+          {needsResult && (
+            <button className="mh-btn primary block" onClick={() => setResultTarget(match)}>
+              Poner resultado
             </button>
-          ) : myPrediction ? (
-            <span className="mh-predicted">
-              <AppIcon name="check" size={13} /> Predijiste {myPrediction.prediction === 'white' ? 'Blanco' : 'Negro'}
-            </span>
-          ) : predictionCount > 0 ? (
-            <span className="mh-predicted muted">{predictionCount} {predictionCount === 1 ? 'predicción' : 'predicciones'}</span>
-          ) : <span />}
+          )}
           <button className="mh-btn ghost" onClick={() => toggleLineups(match.id)} aria-expanded={lineupsOpen}>
-            <AppIcon name="users" size={15} /> {lineupsOpen ? 'Ocultar' : 'Equipos'}
+            <AppIcon name="users" size={15} /> {lineupsOpen ? 'Ocultar equipos' : 'Ver equipos'}
           </button>
-        </div>
-      </article>
-    )
-  }
-
-  const renderToRateCard = match => {
-    const result = resultFor(match, userPlayer)
-    const matchPlayers = [...match.teamWhite, ...match.teamBlack]
-    const ratedCount = matchPlayers.filter(id => hasRated(match, id)).length
-    const leader = getMatchPlayerRatings(match)[0]
-
-    return (
-      <article key={match.id} className="mh-card mh-torate">
-        <div className="mh-torate-top">
-          <span className="mh-torate-date">{longDate(match.date)}{match.time ? ` · ${match.time}` : ''}</span>
-          {result && (
-            <span className="mh-torate-result">
-              {renderResultPill(result)} {RESULT_TEXT[result]}
-            </span>
+          {isAdmin && (
+            <button className="mh-btn ghost" onClick={() => handleCopyList(match)}>
+              <AppIcon name="note" size={14} /> Copiar lista
+            </button>
           )}
         </div>
-        {renderScore(match, 'lg')}
-        <div className="mh-progress">
-          <div className="mh-progress-labels">
-            <span>{ratedCount} de {matchPlayers.length} jugadores ya calificaron</span>
-            {leader && <span className="mh-mvp">★ {leader.name} {leader.avgRating}</span>}
-          </div>
-          <div className="mh-progress-track">
-            <div className="mh-progress-fill" style={{ width: `${Math.round((ratedCount / Math.max(matchPlayers.length, 1)) * 100)}%` }} />
-          </div>
-        </div>
-        <button className="mh-btn primary block" onClick={() => onOpenRatingModal(match)}>
-          Calificar a mis compañeros
-        </button>
       </article>
     )
   }
@@ -500,41 +340,50 @@ export const MatchesTab = ({
     const matchPlayerRatings = getMatchPlayerRatings(match)
     const top3 = matchPlayerRatings.slice(0, 3)
     const report = getPostMatchReport(match, matchPlayerRatings)
-    const predictionCount = predictions[match.id] ? Object.keys(predictions[match.id]).length : 0
     const result = resultFor(match, userPlayer)
-    const date = toDate(match.date)
-    const predictionsOpen = openPredictions.has(match.id)
+    const myTeam = teamOf(match, userPlayer)
+    const pair = scorePair(match, userPlayer)
+    const owesRating = toRateIds.has(match.id)
     const canRate = user && userPlayer && isMine(match) && !isClosed
+    const matchPlayers = [...match.teamWhite, ...match.teamBlack]
+    const ratedCount = isOpen ? matchPlayers.filter(id => hasRated(match, id)).length : 0
 
     return (
-      <div key={match.id} className={`mh-row ${isOpen ? 'is-open' : ''}`}>
-        <button
-          className="mh-row-main"
-          onClick={() => setExpandedId(current => (current === match.id ? null : match.id))}
-          aria-expanded={isOpen}
-        >
-          <span className="mh-row-date">
-            <span className="mh-row-day">{date.getDate()}</span>
-            <span className="mh-row-weekday">{shortWeekday(match.date)}</span>
-          </span>
-          <span className="mh-row-body">
-            {renderScore(match)}
-            <span className="mh-row-meta">
-              {top3[0] && <span className="mh-mvp">★ {top3[0].name} {top3[0].avgRating}</span>}
-              {top3[0] && predictionCount > 0 && ' · '}
-              {predictionCount > 0 && `${predictionCount} ${predictionCount === 1 ? 'predicción' : 'predicciones'}`}
-              {!top3[0] && predictionCount === 0 && (match.venue || 'Sin calificaciones')}
+      <div key={match.id} className={`ml-row ${isOpen ? 'is-open' : ''}`}>
+        <div className="ml-row-line">
+          <button
+            className="ml-row-main"
+            onClick={() => setExpandedId(current => (current === match.id ? null : match.id))}
+            aria-expanded={isOpen}
+          >
+            <span className="ml-date">{shortDate(match.date)}</span>
+            <span className={`ml-score ${result || ''}`}>{pair ? `${pair[0]}–${pair[1]}` : '—'}</span>
+            <span className="ml-text">
+              <span className="ml-outcome">{result ? RESULT_TEXT[result] : WINNER_TEXT[match.winner] || 'Sin ganador'}</span>
+              {top3[0] && <span className="ml-mvp">★ {top3[0].name} {top3[0].avgRating}</span>}
             </span>
-          </span>
-          {renderResultPill(result)}
-          <span className={`mh-chevron ${isOpen ? 'open' : ''}`} aria-hidden="true">
-            <AppIcon name="arrowDown" size={14} />
-          </span>
-        </button>
+            {!owesRating && (
+              <span className={`mh-chevron ${isOpen ? 'open' : ''}`} aria-hidden="true">
+                <AppIcon name="arrowDown" size={14} />
+              </span>
+            )}
+          </button>
+          {owesRating && (
+            <button className="ml-rate" onClick={() => onOpenRatingModal(match)}>Calificar</button>
+          )}
+        </div>
 
         {isOpen && (
           <div className="mh-detail">
-            {(report?.storyline || report?.bestPair || match.venue) && (
+            <div className="ml-detail-score">
+              {renderScore(match, 'lg')}
+              <p>
+                {longDate(match.date)}{match.time ? ` · ${match.time}` : ''}{match.venue ? ` · ${match.venue}` : ''}
+                {myTeam ? ` · jugaste con ${myTeam === 'white' ? 'Blanco' : 'Negro'}` : ''}
+              </p>
+            </div>
+
+            {(report?.storyline || report?.bestPair) && (
               <div className="mh-story">
                 <AppIcon name="note" size={14} />
                 <div className="mh-story-text">
@@ -542,9 +391,6 @@ export const MatchesTab = ({
                   {report?.bestPair && (
                     <p className="muted">Dupla destacada: {getPlayerName(report.bestPair.p1)} + {getPlayerName(report.bestPair.p2)}</p>
                   )}
-                  <p className="muted">
-                    {longDate(match.date)}{match.time ? ` · ${match.time}` : ''}{match.venue ? ` · ${match.venue}` : ''}
-                  </p>
                 </div>
               </div>
             )}
@@ -577,36 +423,24 @@ export const MatchesTab = ({
               {renderLineups(match)}
             </div>
 
-            {predictionsOpen && predictionCount > 0 && (
-              <div className="mh-block">
-                <span className="mh-block-title">
-                  Predicciones
-                  {report?.predictionSummary && (
-                    <span className="mh-block-sub">
-                      {' · '}{report.predictionSummary.correct} correctas
-                      {report.predictionSummary.wrong > 0 ? ` · ${report.predictionSummary.wrong} fallidas` : ''}
-                      {report.predictionSummary.voided > 0 ? ` · ${report.predictionSummary.voided} anuladas` : ''}
-                    </span>
-                  )}
-                </span>
-                {renderPredictions(match)}
-              </div>
+            {!isClosed && (
+              <p className="ml-rated">{ratedCount} de {matchPlayers.length} jugadores ya calificaron</p>
             )}
 
             <div className="mh-actions">
               {canRate && (
                 <button className="mh-btn primary" onClick={() => onOpenRatingModal(match)}>
-                  Calificar
+                  {owesRating ? 'Calificar' : 'Cambiar mis notas'}
+                </button>
+              )}
+              {isAdmin && (
+                <button className="mh-btn ghost" onClick={() => setResultTarget(match)}>
+                  Cambiar resultado
                 </button>
               )}
               <button className="mh-btn ghost" onClick={() => setShareTarget({ match, report })}>
                 <AppIcon name="share" size={14} /> Compartir resumen
               </button>
-              {predictionCount > 0 && (
-                <button className="mh-btn ghost" onClick={() => togglePredictions(match.id)} aria-expanded={predictionsOpen}>
-                  <AppIcon name="target" size={14} /> {predictionsOpen ? 'Ocultar predicciones' : 'Ver predicciones'}
-                </button>
-              )}
               {renderAdminActions(match, isClosed)}
             </div>
           </div>
@@ -615,49 +449,22 @@ export const MatchesTab = ({
     )
   }
 
-  const groupSummary = group => {
-    const results = group.matches.map(m => resultFor(m, userPlayer)).filter(Boolean)
-    const base = `${group.matches.length} ${group.matches.length === 1 ? 'partido' : 'partidos'}`
-    if (results.length === 0) return base
-    const wins = results.filter(r => r === 'win').length
-    const ties = results.filter(r => r === 'tie').length
-    const losses = results.filter(r => r === 'loss').length
-    return `${base} · ${[wins && `${wins}G`, ties && `${ties}E`, losses && `${losses}P`].filter(Boolean).join(' ')}`
+  const yearSummary = group => {
+    const record = recordFor(group.matches, userPlayer)
+    if (!record) return `${group.matches.length} ${group.matches.length === 1 ? 'partido' : 'partidos'}`
+    return `${record.wins} G · ${record.ties} E · ${record.losses} P`
   }
 
-  const nothingToShow =
-    (!showUpcoming || visibleUpcoming.length === 0) &&
-    toRate.length === 0 &&
-    shownGroups.length === 0
+  const nothingToShow = (!showUpcoming || visibleUpcoming.length === 0) && yearGroups.length === 0
 
   return (
     <section className="stats-section mh-section">
       <div className="mh-header">
         <h2 className="section-title">Partidos</h2>
-        <span className="mh-header-sub">{played.length} jugados</span>
+        {isAdmin
+          ? <button className="mh-btn ghost" onClick={onNewMatch}><AppIcon name="plus" size={14} /> Nuevo partido</button>
+          : <span className="mh-header-sub">{played.length} jugados</span>}
       </div>
-
-      {myRecord && (
-        <div className="mh-record">
-          <div className="mh-record-top">
-            <span className="mh-label">Tu récord</span>
-            <span className="mh-record-wr">{myRecord.winRate}% efectividad</span>
-          </div>
-          <div className="mh-record-bottom">
-            <div className="mh-record-totals">
-              <span className="mh-record-total"><b>{myRecord.wins}</b><i className="win">G</i></span>
-              <span className="mh-record-total"><b>{myRecord.ties}</b><i className="tie">E</i></span>
-              <span className="mh-record-total"><b>{myRecord.losses}</b><i className="loss">P</i></span>
-            </div>
-            <div className="mh-record-form">
-              <span className="mh-record-form-label">Últimos {myRecord.last5.length}</span>
-              <div className="mh-record-pills">
-                {myRecord.last5.map((r, i) => <span key={i}>{renderResultPill(r)}</span>)}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
 
       {userPlayer && (
         <div className="mh-filters" role="tablist" aria-label="Filtrar partidos">
@@ -671,7 +478,7 @@ export const MatchesTab = ({
               role="tab"
               aria-selected={filter === tab.id}
               className={`mh-filter ${filter === tab.id ? 'active' : ''}`}
-              onClick={() => selectFilter(tab.id)}
+              onClick={() => setFilter(tab.id)}
             >
               {tab.label}
               {tab.count > 0 && <span className="mh-filter-count">{tab.count}</span>}
@@ -697,32 +504,17 @@ export const MatchesTab = ({
             </div>
           )}
 
-          {toRate.length > 0 && (
-            <div className="mh-group">
-              <h3 className="mh-group-title gold">
-                <AppIcon name="star" size={13} /> Te falta calificar
-              </h3>
-              {toRate.map(renderToRateCard)}
-            </div>
-          )}
-
-          {shownGroups.map(group => (
-            <div key={group.key} className="mh-group">
+          {yearGroups.map(group => (
+            <div key={group.year} className="mh-group">
               <div className="mh-group-head">
-                <h3 className="mh-group-title">{group.label}</h3>
-                <span className="mh-group-summary">{groupSummary(group)}</span>
+                <h3 className="ml-year">{group.year}</h3>
+                <span className="mh-group-summary">{yearSummary(group)}</span>
               </div>
-              <div className="mh-card mh-rows">
+              <div className="mh-card ml-list">
                 {group.matches.map(renderHistoryRow)}
               </div>
             </div>
           ))}
-
-          {nextGroup && (
-            <button className="mh-more" onClick={() => setVisibleMonths(n => n + MONTHS_PER_PAGE)}>
-              Ver partidos de {nextGroup.label.toLowerCase()}
-            </button>
-          )}
 
           {nothingToShow && (
             <p className="mh-empty">
@@ -734,6 +526,16 @@ export const MatchesTab = ({
             </p>
           )}
         </>
+      )}
+
+      {resultTarget && (
+        <ResultSheet
+          key={resultTarget.id}
+          match={resultTarget}
+          dateLabel={`${longDate(resultTarget.date)}${resultTarget.time ? ` · ${resultTarget.time}` : ''}`}
+          onSave={onSaveResult}
+          onClose={() => setResultTarget(null)}
+        />
       )}
 
       <MatchShareCard

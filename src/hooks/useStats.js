@@ -5,9 +5,6 @@
 import { useMemo } from 'react'
 import { useApp } from '../contexts'
 
-// Prediction bonus for correct predictions
-const PREDICTION_BONUS = 0.2
-
 /**
  * Average rating of a player across a set of ratings.
  * `matchIds` (optional) restricts the average to those matches — used when we
@@ -373,25 +370,6 @@ export const useStats = () => {
     getPlayerOfWeek,
     getWeeklyWinners,
   }
-}
-
-// Helper function - Check if player correctly predicted a specific match
-export const getMatchPredictionBonus = (playerId, matchId, predictions, userLinks) => {
-  if (!predictions || !userLinks || !matchId) return 0
-
-  // Find the user ID linked to this player
-  const userId = Object.entries(userLinks).find(([, data]) => data?.playerId === playerId)?.[0]
-  if (!userId) return 0
-
-  const userPrediction = predictions[matchId]?.[userId]
-  return userPrediction ? PREDICTION_BONUS : 0
-}
-
-// Helper function - Check if prediction was correct for a match
-export const isPredictionCorrect = (userId, matchId, matchWinner, predictions) => {
-  if (!predictions || !userId || !matchId || !matchWinner) return false
-  const userPrediction = predictions[matchId]?.[userId]
-  return userPrediction?.prediction === matchWinner
 }
 
 export default useStats

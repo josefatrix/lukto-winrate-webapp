@@ -46,8 +46,8 @@ export const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
 /**
  * Kick-off Date for a match, or null when the date is unusable.
  * Matches without a time default to end-of-day so they stay "upcoming" until
- * the day is over. Shared so the match card, the Hoy screen and the prediction
- * cutoff all agree on when a match starts.
+ * the day is over. Shared so every screen agrees on when a match
+ * starts.
  */
 export const getMatchStartDate = (match) => {
   if (!match?.date) return null
@@ -58,7 +58,7 @@ export const getMatchStartDate = (match) => {
 
 /**
  * A match counts as played once it has a result — a winner, or both scores.
- * Ratings only make sense after that; before it, only predictions do.
+ * Ratings only make sense after that.
  * Single source of truth so the match card, the rating modal and the pending
  * notification can never disagree about what is rateable.
  */

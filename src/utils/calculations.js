@@ -2,7 +2,7 @@
  * Statistics and ranking calculations
  */
 
-import { RANKING_WEIGHTS, XP_VALUES, RANK_THRESHOLDS } from '../constants/config'
+import { RANKING_WEIGHTS } from '../constants/config'
 
 /**
  * Calculate player's average rating from all their ratings
@@ -127,74 +127,6 @@ export const calculateH2H = (player1Id, player2Id, matches) => {
 }
 
 /**
- * Calculate XP for a player based on their activity
- */
-export const calculateXP = (playerId, matches, ratings) => {
-  let xp = 0
-  
-  // XP from games
-  matches.forEach(match => {
-    if (!match.teamWhite || !match.teamBlack) return
-    const inWhite = match.teamWhite.includes(playerId)
-    const inBlack = match.teamBlack.includes(playerId)
-    if (!inWhite && !inBlack) return
-    
-    xp += XP_VALUES.gamePlay
-    
-    // Win bonus
-    const won = (inWhite && match.winner === 'white') || (inBlack && match.winner === 'black')
-    if (won) xp += XP_VALUES.gameWin
-    
-    // MVP bonus (check if player was MVP)
-    const allPlayers = [...match.teamWhite, ...match.teamBlack]
-    let mvpId = null
-    let mvpRating = -1
-    
-    allPlayers.forEach(pid => {
-      const playerRatings = ratings[pid] || []
-      const matchRatings = playerRatings.filter(r => r.matchId === match.id)
-      if (matchRatings.length > 0) {
-        const avg = matchRatings.reduce((sum, r) => sum + r.score, 0) / matchRatings.length
-        if (avg > mvpRating) {
-          mvpRating = avg
-          mvpId = pid
-        }
-      }
-    })
-    
-    if (mvpId === playerId) xp += XP_VALUES.mvp
-  })
-  
-  // XP from ratings received
-  const playerRatings = ratings[playerId] || []
-  xp += playerRatings.length * XP_VALUES.ratingReceived
-  
-  // XP from ratings given
-  Object.values(ratings).forEach(ratingList => {
-    ratingList.forEach(r => {
-      if (r.ratedBy === playerId) {
-        xp += XP_VALUES.ratingGiven
-      }
-    })
-  })
-  
-  return xp
-}
-
-/**
- * Get rank based on XP
- */
-export const getRank = (xp) => {
-  if (xp >= RANK_THRESHOLDS.leyenda) return 'leyenda'
-  if (xp >= RANK_THRESHOLDS.maestro) return 'maestro'
-  if (xp >= RANK_THRESHOLDS.diamante) return 'diamante'
-  if (xp >= RANK_THRESHOLDS.platino) return 'platino'
-  if (xp >= RANK_THRESHOLDS.oro) return 'oro'
-  if (xp >= RANK_THRESHOLDS.plata) return 'plata'
-  return 'bronce'
-}
-
-/**
  * Fewest matches a player needs in a period to get a ranking position; the
  * rest stay "En evaluación" so one lucky match can't top the table.
  */
@@ -207,28 +139,6 @@ export const getRankedPlayers = (stats, minPlayed = MIN_RANKED_PLAYED.all) =>
   [...(stats || [])]
     .filter(s => (s.played || 0) >= minPlayed)
     .sort((a, b) => (parseFloat(b.rankingScore) || 0) - (parseFloat(a.rankingScore) || 0))
-
-/**
- * Get XP progress to next rank
- */
-export const getXPProgress = (xp) => {
-  const rank = getRank(xp)
-  const thresholds = Object.entries(RANK_THRESHOLDS).sort((a, b) => a[1] - b[1])
-  const currentIndex = thresholds.findIndex(([r]) => r === rank)
-  const nextThreshold = thresholds[currentIndex + 1]
-  
-  if (!nextThreshold) return { current: xp, next: xp, progress: 100, nextRank: null }
-  
-  const currentThreshold = thresholds[currentIndex][1]
-  const progress = ((xp - currentThreshold) / (nextThreshold[1] - currentThreshold)) * 100
-  
-  return {
-    current: xp,
-    next: nextThreshold[1],
-    progress: Math.min(100, Math.max(0, progress)),
-    nextRank: nextThreshold[0]
-  }
-}
 
 /**
  * Filter matches by time period

@@ -43,9 +43,7 @@ export const AppProvider = ({ children }) => {
   // Core state
   const [players, setPlayers] = useState([])
   const [matches, setMatches] = useState([])
-  const [teamPolls, setTeamPolls] = useState([])
   const [ratings, setRatings] = useState({})
-  const [predictions, setPredictions] = useState({})
   const [dataLoaded, setDataLoaded] = useState(false)
 
   // Auth state
@@ -80,7 +78,6 @@ export const AppProvider = ({ children }) => {
     mvpMinVotes: 1,
     mvpMethod: 'average',
   })
-  const [announcements, setAnnouncements] = useState([])
   const [activityLogs, setActivityLogs] = useState([])
 
   // UI state
@@ -312,9 +309,9 @@ export const AppProvider = ({ children }) => {
         collection(db, 'matches'),
         snapshot => {
           const allDocs = snapshot.docs.map(d => ({ id: d.id, ...d.data() }))
+          // Old team polls live in this same collection; they are not matches.
           const matchList = allDocs.filter(m => m.type !== 'teamPoll')
           setMatches(matchList.sort((a, b) => new Date(a.date) - new Date(b.date)))
-          setTeamPolls(allDocs.filter(m => m.type === 'teamPoll').sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)))
           const loadVersion = ++ratingsLoadVersion
           loadRatingHistory(matchList)
             .then(({ ratings: nextRatings }) => {
@@ -328,24 +325,6 @@ export const AppProvider = ({ children }) => {
           setDataLoaded(true)
         },
         () => setDataLoaded(true)
-      )
-    )
-
-    // Predictions
-    unsubscribers.push(
-      onSnapshot(
-        collection(db, 'predictions'),
-        snapshot => {
-          const preds = {}
-          snapshot.docs.forEach(docSnap => {
-            const data = docSnap.data()
-            if (!data?.matchId || !data?.odedBy) return
-            if (!preds[data.matchId]) preds[data.matchId] = {}
-            preds[data.matchId][data.odedBy] = { id: docSnap.id, ...data }
-          })
-          setPredictions(preds)
-        },
-        () => {}
       )
     )
 
@@ -366,16 +345,6 @@ export const AppProvider = ({ children }) => {
     unsubscribers.push(
       onSnapshot(doc(db, 'settings', 'league'), docSnap => {
         if (docSnap.exists()) setLeagueSettings(docSnap.data())
-      })
-    )
-
-    unsubscribers.push(
-      onSnapshot(collection(db, 'announcements'), snapshot => {
-        setAnnouncements(
-          snapshot.docs
-            .map(doc => ({ id: doc.id, ...doc.data() }))
-            .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-        )
       })
     )
 
@@ -475,9 +444,7 @@ export const AppProvider = ({ children }) => {
     setPlayers,
     matches,
     setMatches,
-    teamPolls,
     ratings,
-    predictions,
     dataLoaded,
 
     // Auth
@@ -505,7 +472,6 @@ export const AppProvider = ({ children }) => {
     setDarkMode,
     leagueSettings,
     setLeagueSettings,
-    announcements,
     activityLogs,
 
     // UI

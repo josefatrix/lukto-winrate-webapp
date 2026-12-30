@@ -60,30 +60,6 @@ const Illustrations = {
     </svg>
   ),
   
-  noPredictions: (
-    <svg viewBox="0 0 200 200" fill="none" className="empty-illustration">
-      <defs>
-        <linearGradient id="predGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="var(--accent-green)" stopOpacity="0.5" />
-          <stop offset="100%" stopColor="var(--accent-green)" stopOpacity="0.1" />
-        </linearGradient>
-      </defs>
-      {/* Crystal ball */}
-      <circle cx="100" cy="90" r="50" fill="url(#predGrad)" stroke="var(--accent-green)" strokeWidth="3" />
-      <ellipse cx="100" cy="85" rx="35" ry="20" fill="none" stroke="var(--accent-green)" strokeWidth="1" strokeOpacity="0.3" />
-      {/* Sparkles inside */}
-      <circle cx="80" cy="75" r="3" fill="var(--accent-green)" fillOpacity="0.6" />
-      <circle cx="115" cy="85" r="2" fill="var(--accent-green)" fillOpacity="0.4" />
-      <circle cx="90" cy="100" r="2" fill="var(--accent-green)" fillOpacity="0.3" />
-      {/* Base */}
-      <path d="M70 140 L80 125 Q100 135 120 125 L130 140 Q100 150 70 140 Z" fill="var(--accent-green)" fillOpacity="0.3" />
-      <ellipse cx="100" cy="145" rx="35" ry="10" fill="var(--accent-green)" fillOpacity="0.2" />
-      {/* Question marks */}
-      <text x="60" y="50" fontSize="20" fill="var(--accent-green)" fillOpacity="0.3" fontWeight="bold">?</text>
-      <text x="140" y="60" fontSize="16" fill="var(--accent-green)" fillOpacity="0.2" fontWeight="bold">?</text>
-    </svg>
-  ),
-  
   noStats: (
     <svg viewBox="0 0 200 200" fill="none" className="empty-illustration">
       <defs>

@@ -10,10 +10,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useApp } from '../../contexts'
 import { AvatarImage, AppIcon, EmptyState } from '../common'
-import { isPredictionCorrect } from '../../hooks/useStats'
 import { MIN_RANKED_PLAYED } from '../../utils'
 
-const PREDICTION_BONUS = 0.2
 
 // PTS first, then its ingredients by the weight they carry in it
 // (calificación → MVP → efectividad → participación).
@@ -26,13 +24,15 @@ const METRICS = [
   { id: 'played', short: 'PJ', label: 'PJ', hint: 'Partidos jugados en el período seleccionado' },
 ]
 
+/* On phones only PJ, ★ and PTS fit next to a readable name; the others show up
+   when the table is sorted by them, and always in the opened row. */
 const TABLE_COLUMNS = [
   { id: 'played', label: 'PJ', title: 'Partidos Jugados', hideMobile: false },
-  { id: 'wins', label: 'V', title: 'Victorias', hideMobile: false },
-  { id: 'ties', label: 'E', title: 'Empates', hideMobile: false },
-  { id: 'losses', label: 'D', title: 'Derrotas', hideMobile: false },
+  { id: 'wins', label: 'V', title: 'Victorias', hideMobile: true },
+  { id: 'ties', label: 'E', title: 'Empates', hideMobile: true },
+  { id: 'losses', label: 'D', title: 'Derrotas', hideMobile: true },
   { id: 'winRate', label: 'WR%', title: 'Porcentaje de Efectividad', hideMobile: true },
-  { id: 'mvps', label: 'MVP', title: 'Premios MVP', hideMobile: false },
+  { id: 'mvps', label: 'MVP', title: 'Premios MVP', hideMobile: true },
   { id: 'avgRating', label: '★', title: 'Calificación Promedio', hideMobile: false },
   { id: 'rankingScore', label: 'PTS', title: 'Puntos de Ranking', hideMobile: false, isPts: true },
 ]
@@ -96,9 +96,6 @@ export const StatsTab = ({
   weeklyHistory = [],
   monthlyHistory = [],
   onPlayerClick,
-  calculateXP,
-  getRank,
-  getRankIcon,
   getWinRateClass,
   getRatingClass,
   playerFormMap = {},
@@ -107,8 +104,6 @@ export const StatsTab = ({
     players,
     matches,
     ratings,
-    predictions,
-    userLinks,
     userPlayer,
     timeFilter,
     setTimeFilter,
@@ -187,10 +182,6 @@ export const StatsTab = ({
     const playerRatings = ratings?.[playerId] || []
     if (playerRatings.length === 0) return []
 
-    const linkedUserId = Object.entries(userLinks || {}).find(
-      ([, link]) => link?.playerId === playerId
-    )?.[0]
-
     const byMatch = new Map()
     playerRatings.forEach(r => {
       if (!r.matchId) return
@@ -202,17 +193,11 @@ export const StatsTab = ({
       .map(([matchId, list]) => {
         const match = matches.find(m => m.id === matchId)
         const sum = list.reduce((acc, r) => acc + (typeof r.score === 'number' ? r.score : 0), 0)
-        const base = sum / list.length
-        const bonus =
-          linkedUserId && match?.winner && isPredictionCorrect(linkedUserId, matchId, match.winner, predictions)
-            ? PREDICTION_BONUS
-            : 0
         return {
           matchId,
           match,
           votes: list.length,
-          average: (base + bonus).toFixed(1),
-          hasBonus: bonus > 0,
+          average: (sum / list.length).toFixed(1),
         }
       })
       .sort((a, b) => new Date(b.match?.date || 0) - new Date(a.match?.date || 0))
@@ -229,8 +214,6 @@ export const StatsTab = ({
   // One standings row. `pos` is null for players still "En evaluación":
   // they show no position and no zone.
   const renderRow = (player, pos) => {
-    const xp = calculateXP(player.id)
-    const rank = getRank(xp)
     const wr = typeof player.winRate === 'number' ? player.winRate : parseFloat(player.winRate) || 0
     const total = rankedStats.length
     const medal = pos === 1 ? 'gold' : pos === 2 ? 'silver' : pos === 3 ? 'bronze' : ''
@@ -278,28 +261,25 @@ export const StatsTab = ({
                 <span className="rk-name">{player.name}</span>
                 {isMe && <span className="rk-you">Tú</span>}
               </span>
-              <span className="rk-sub">
-                {getRankIcon(rank.key, 9)} {rank.name}
-              </span>
             </span>
           </span>
 
           <span className={`rk-cell ${metric === 'played' ? 'active' : ''}`}>
             <span className="rk-cell-value">{player.played || 0}</span>
           </span>
-          <span className={`rk-cell ${metric === 'wins' ? 'active' : ''}`}>
+          <span className={`rk-cell ${metric === 'wins' ? 'active' : 'rk-hide-mobile'}`}>
             <span className="rk-cell-value win">{player.wins || 0}</span>
           </span>
-          <span className={`rk-cell ${metric === 'ties' ? 'active' : ''}`}>
+          <span className={`rk-cell ${metric === 'ties' ? 'active' : 'rk-hide-mobile'}`}>
             <span className="rk-cell-value tie">{player.ties || 0}</span>
           </span>
-          <span className={`rk-cell ${metric === 'losses' ? 'active' : ''}`}>
+          <span className={`rk-cell ${metric === 'losses' ? 'active' : 'rk-hide-mobile'}`}>
             <span className="rk-cell-value loss">{player.losses || 0}</span>
           </span>
-          <span className={`rk-cell rk-hide-mobile ${metric === 'winRate' ? 'active' : ''}`}>
+          <span className={`rk-cell ${metric === 'winRate' ? 'active' : 'rk-hide-mobile'}`}>
             <span className={`rk-cell-value ${getWinRateClass(wr)}`}>{wr.toFixed(0)}%</span>
           </span>
-          <span className={`rk-cell ${metric === 'mvps' ? 'active' : ''}`}>
+          <span className={`rk-cell ${metric === 'mvps' ? 'active' : 'rk-hide-mobile'}`}>
             <span className={`rk-cell-value ${player.mvps > 0 ? 'mvp' : 'muted'}`}>{player.mvps || 0}</span>
           </span>
           <span className={`rk-cell ${metric === 'avgRating' ? 'active' : ''}`}>
@@ -372,7 +352,6 @@ export const StatsTab = ({
                       <span className="rk-rating-votes">{row.votes} {row.votes === 1 ? 'voto' : 'votos'}</span>
                       <span className={`rk-rating-avg ${getRatingClass(parseFloat(row.average))}`}>
                         {row.average}
-                        {row.hasBonus && <span className="rk-rating-bonus" title={`+${PREDICTION_BONUS} por predicción correcta`}>+</span>}
                       </span>
                     </div>
                   ))}
@@ -602,7 +581,7 @@ export const StatsTab = ({
         </div>
 
         {sortedStats.length > 0 ? (
-          <div className="rk-list pl-standings-card">
+          <div className={`rk-list pl-standings-card ${TABLE_COLUMNS.find(c => c.id === metric)?.hideMobile ? 'has-extra' : ''}`}>
             <div className="rk-table-head">
               <span className="rk-head-spacer">Pos</span>
               <span className="rk-head-player">Jugador</span>
@@ -610,7 +589,7 @@ export const StatsTab = ({
                 <button
                   key={col.id}
                   type="button"
-                  className={`rk-th-btn ${col.hideMobile ? 'rk-hide-mobile' : ''} ${col.isPts ? 'is-pts' : ''} ${metric === col.id ? 'active' : ''}`}
+                  className={`rk-th-btn ${col.hideMobile && metric !== col.id ? 'rk-hide-mobile' : ''} ${col.isPts ? 'is-pts' : ''} ${metric === col.id ? 'active' : ''}`}
                   onClick={() => selectMetric(col.id)}
                   title={`Ordenar por ${col.title}`}
                 >

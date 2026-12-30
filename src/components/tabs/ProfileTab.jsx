@@ -13,13 +13,10 @@ export const ProfileTab = ({
   stats = [],
   matches,
   ratings,
-  predictions,
   userLinks,
   positionAnalytics,
   getPlayerPhoto,
   getPlayerName,
-  calculateXP,
-  getRank,
 }) => {
   const { user, userPlayer, handleGoogleLogin } = useApp()
 
@@ -53,7 +50,7 @@ export const ProfileTab = ({
     <section className="stats-section profile-tab">
       {!user && (
         <div className="hm-card profile-account-banner compact">
-          <span className="pab-text">Inicia sesión para ver tu perfil, predicciones y logros.</span>
+          <span className="pab-text">Inicia sesión para ver tu perfil y tus logros.</span>
           <button className="hm-btn hm-btn-primary pab-btn" onClick={handleGoogleLogin}>Entrar con Google</button>
         </div>
       )}
@@ -118,13 +115,10 @@ export const ProfileTab = ({
           stats={stats}
           matches={matches}
           ratings={ratings}
-          predictions={predictions}
           userLinks={userLinks}
           positionAnalytics={positionAnalytics}
           getPlayerPhoto={getPlayerPhoto}
           getPlayerName={getPlayerName}
-          calculateXP={calculateXP}
-          getRank={getRank}
         />
       )}
     </section>

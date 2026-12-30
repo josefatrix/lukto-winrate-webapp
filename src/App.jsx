@@ -5,24 +5,22 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { useApp, SUPER_ADMIN_EMAIL } from './contexts'
 import { useStats, useMatchBuilder, useAiAssistant } from './hooks'
-import { doc, setDoc, collection, writeBatch, updateDoc, getDoc, query, where, getDocs, addDoc, deleteDoc, serverTimestamp } from 'firebase/firestore'
+import { doc, setDoc, collection, writeBatch, updateDoc, getDoc, query, where, getDocs, serverTimestamp } from 'firebase/firestore'
 import { db } from './firebase'
 import confetti from 'canvas-confetti'
 
 // Import components
 import { Header, BottomNav } from './components/layout'
 import { StatsTab, MatchesTab, MatchBuilderTab, ProfileTab } from './components/tabs'
-import { getMatchStartDate, getPositionGroup, isMatchPlayed } from './utils/matchConstants'
+import { winnerFromScore } from './utils/matchResult'
+import { getPositionGroup, isMatchPlayed } from './utils/matchConstants'
 import {
   formatDate,
-  getPredictionBet,
-  getRank,
-  getRankIcon,
   getRatingClass,
   getWinRateClass,
 } from './utils/ranks'
 import { AdminLoginModal, PendingUserModal } from './components/modals'
-import { AvatarImage, AppIcon, AssistantSheet, FloatingActionButton, SkeletonTable, SkeletonMatchesList, PendingRatingsNotification, createAvatarState, PlayerProfileModal } from './components/common'
+import { AvatarImage, AppIcon, AssistantSheet, FloatingActionButton, SkeletonTable, SkeletonMatchesList, PendingRatingsNotification, PlayerProfileModal } from './components/common'
 import { buildStatsFacts } from './utils/assistantFacts'
 
 // ============ PENDING USER CARD ============
@@ -91,7 +89,6 @@ function App() {
     players,
     matches,
     ratings,
-    predictions,
     dataLoaded,
     // Auth
     user,
@@ -111,7 +108,6 @@ function App() {
     darkMode,
     leagueSettings,
     setLeagueSettings,
-    announcements,
     activityLogs,
     // UI
     activeTab,
@@ -131,8 +127,6 @@ function App() {
   // Stats hook
   const { stats, filteredStats, getFilteredMatches, rankingMovers, getPlayerOfMonth, getMonthlyWinners, getPlayerOfWeek, getWeeklyWinners } = useStats()
 
-  // Onboarding hook
-
   // Match builder hook
   const matchBuilder = useMatchBuilder({ showToast, logActivity })
 
@@ -151,15 +145,9 @@ function App() {
   const [editingPlayerId, setEditingPlayerId] = useState(null)
   const [linkingUser, setLinkingUser] = useState(null)
   const [newAdminEmail, setNewAdminEmail] = useState('')
-  const [adminExportStart, setAdminExportStart] = useState('')
-  const [adminExportEnd, setAdminExportEnd] = useState('')
   const [moderationUserId, setModerationUserId] = useState('')
-  const [lcAdjustUserId, setLcAdjustUserId] = useState('')
-  const [lcAdjustAmount, setLcAdjustAmount] = useState('')
-  const [lcAdjustReason, setLcAdjustReason] = useState('')
   const [ratingBlockUserId, setRatingBlockUserId] = useState('')
   const [ratingBlockMatchId, setRatingBlockMatchId] = useState('')
-  const [expandedLcUserId, setExpandedLcUserId] = useState(null)
   const [allRatingsSearch, setAllRatingsSearch] = useState('')
   const [showGlobalSearch, setShowGlobalSearch] = useState(false)
   const [globalSearchQuery, setGlobalSearchQuery] = useState('')
@@ -187,17 +175,6 @@ function App() {
     }
   })
   const [progressRoleFilter, setProgressRoleFilter] = useState('all')
-
-  // Prediction state
-  const [showPredictionModal, setShowPredictionModal] = useState(false)
-  const [predictionMatch, setPredictionMatch] = useState(null)
-  const [selectedPrediction, setSelectedPrediction] = useState(null)
-  const [coinBet, setCoinBet] = useState(10) // LukCoins to bet on prediction
-  const [predictedMvpId, setPredictedMvpId] = useState('')
-  const [predictedScoreWhite, setPredictedScoreWhite] = useState('')
-  const [predictedScoreBlack, setPredictedScoreBlack] = useState('')
-  const [showMatchXpModal, setShowMatchXpModal] = useState(false)
-  const [matchXpData, setMatchXpData] = useState(null)
 
   // Notifications
   const [notificationPermission, setNotificationPermission] = useState(() => {
@@ -293,6 +270,7 @@ function App() {
     match_update: 'Partido editado',
     match_delete: 'Partido eliminado',
     match_reopen: 'Ganador eliminado',
+    match_result: 'Resultado guardado',
     match_toggle_ratings: 'Calificaciones toggled',
     rating_submit: 'Calificaciones enviadas',
     rating_delete: 'Calificaciones eliminadas',
@@ -336,11 +314,10 @@ function App() {
         matches: timeFilter === 'all' ? matches : getFilteredMatches,
         allMatches: matches,
         ratings,
-        predictions,
         timeFilter,
         userPlayerId: userPlayer,
       }),
-    [players, displayStats, matches, getFilteredMatches, ratings, predictions, timeFilter, userPlayer]
+    [players, displayStats, matches, getFilteredMatches, ratings, timeFilter, userPlayer]
   )
 
   const statsAssistant = useAiAssistant({ mode: 'stats', buildFacts: buildStatsAssistantFacts })
@@ -655,214 +632,6 @@ function App() {
     }
   }, [matches, ratings, getPositionGroup])
 
-  const getMatchXpBreakdown = (playerId, match) => {
-    const base = { participation: 10, win: 0, rating: 0, mvp: 0, ratingAvg: null }
-    if (!match?.id) return { ...base, total: base.participation }
-
-    const inWhite = match.teamWhite?.includes(playerId)
-    const won = match.winner
-      ? (inWhite && match.winner === 'white') || (!inWhite && match.winner === 'black')
-      : false
-    base.win = won ? 25 : 0
-
-    const playerRatings = (ratings?.[playerId] || []).filter(r => r.matchId === match.id)
-    if (playerRatings.length > 0) {
-      const avg = playerRatings.reduce((sum, r) => sum + r.score, 0) / playerRatings.length
-      base.ratingAvg = avg
-      base.rating = Math.round(avg * 5)
-    }
-
-    // MVP: highest average rating in match
-    const allPlayers = [...(match.teamWhite || []), ...(match.teamBlack || [])]
-    let mvpId = null
-    let mvpRating = -1
-    allPlayers.forEach(pid => {
-      const pRatings = (ratings?.[pid] || []).filter(r => r.matchId === match.id)
-      if (pRatings.length > 0) {
-        const avg = pRatings.reduce((sum, r) => sum + r.score, 0) / pRatings.length
-        if (avg > mvpRating) {
-          mvpRating = avg
-          mvpId = pid
-        }
-      }
-    })
-    base.mvp = mvpId === playerId ? 50 : 0
-
-    const total = base.participation + base.win + base.rating + base.mvp
-    return { ...base, total }
-  }
-
-  const getMatchXP = (playerId, match) => getMatchXpBreakdown(playerId, match).total
-
-  const calculateXP = playerId => {
-    const playerMatches = matches
-      .filter(m => m.teamWhite?.includes(playerId) || m.teamBlack?.includes(playerId))
-      .sort((a, b) => new Date(a.date) - new Date(b.date))
-
-    if (playerMatches.length === 0) return 0
-
-    let xp = 0
-    playerMatches.forEach(match => {
-      xp += getMatchXP(playerId, match)
-    })
-
-    const linkedUserId = Object.entries(userLinks || {}).find(
-      ([, linkData]) => linkData?.playerId === playerId
-    )?.[0]
-    if (linkedUserId) {
-      const appliedMatchId = userLinks?.[linkedUserId]?.xpBoostAppliedMatchId
-      const appliedMultiplier = userLinks?.[linkedUserId]?.xpBoostAppliedMultiplier || 1
-      if (appliedMatchId && appliedMultiplier > 1) {
-        const match = matches.find(m => m.id === appliedMatchId)
-        if (match) {
-          xp += getMatchXP(playerId, match) * (appliedMultiplier - 1)
-        }
-      }
-    }
-
-    return xp
-  }
-
-  const getPoolTotalsForMatch = matchId => {
-    const matchPreds = predictions?.[matchId] || {}
-    let totalWhite = 0
-    let totalBlack = 0
-    Object.values(matchPreds).forEach(pred => {
-      const bet = getPredictionBet(pred)
-      if (pred?.prediction === 'white') totalWhite += bet
-      if (pred?.prediction === 'black') totalBlack += bet
-    })
-    return { totalWhite, totalBlack }
-  }
-
-  const getPoolPotentialWin = (matchId, selectedTeam, bet) => {
-    if (!matchId || !selectedTeam || bet <= 0) return 0
-    const { totalWhite, totalBlack } = getPoolTotalsForMatch(matchId)
-    const totalWinSide = selectedTeam === 'white' ? totalWhite + bet : totalBlack + bet
-    const totalLoseSide = selectedTeam === 'white' ? totalBlack : totalWhite
-    if (totalWinSide <= 0 || totalLoseSide <= 0) return 0
-    return Math.round((bet / totalWinSide) * totalLoseSide)
-  }
-
-  const calculateLukCoins = playerId => {
-    const playerStats = stats.find(s => s.id === playerId)
-    if (!playerStats) return 0
-
-    const COIN_REWARDS = {
-      played: 5,
-      win: 8,
-      mvp: 12,
-      ratedMatch: 4,
-    }
-
-    let coins = 0
-    coins += playerStats.played * COIN_REWARDS.played
-    coins += playerStats.wins * COIN_REWARDS.win
-    coins += playerStats.mvps * COIN_REWARDS.mvp
-
-    const ratedMatches = new Set()
-    Object.values(ratings || {}).forEach(playerRatings => {
-      playerRatings.forEach(r => {
-        if (r.ratedBy === playerId && r.matchId) {
-          ratedMatches.add(r.matchId)
-        }
-      })
-    })
-    coins += ratedMatches.size * COIN_REWARDS.ratedMatch
-
-    const userId = Object.entries(userLinks || {}).find(
-      ([, linkData]) => linkData?.playerId === playerId
-    )?.[0]
-    if (userId) {
-      Object.entries(predictions || {}).forEach(([matchId, matchPreds]) => {
-        const pred = matchPreds?.[userId]
-        if (!pred) return
-        const match = matches.find(m => m.id === (pred.matchId || matchId))
-        const bet = getPredictionBet(pred)
-
-        if (!match?.winner) {
-          coins -= bet
-          return
-        }
-
-        if (pred.prediction === match.winner) {
-          const { totalWhite, totalBlack } = getPoolTotalsForMatch(match.id || matchId)
-          const totalWinSide = match.winner === 'white' ? totalWhite : totalBlack
-          const totalLoseSide = match.winner === 'white' ? totalBlack : totalWhite
-          const poolWin = totalWinSide > 0 && totalLoseSide > 0
-            ? Math.round((bet / totalWinSide) * totalLoseSide)
-            : 0
-          coins += bet + poolWin
-        }
-      })
-      const spent = userLinks?.[userId]?.lukcoinsSpent || 0
-      coins -= spent
-      const adjustment = userLinks?.[userId]?.lukcoinsAdjustment || 0
-      coins += adjustment
-    }
-
-    return Math.max(0, Math.round(coins))
-  }
-
-  const getLCBreakdown = (playerId) => {
-    const playerStats = stats.find(s => s.id === playerId)
-    if (!playerStats) return null
-    const COIN_REWARDS = { played: 5, win: 8, mvp: 12, ratedMatch: 4 }
-    const playedLC = playerStats.played * COIN_REWARDS.played
-    const winLC = playerStats.wins * COIN_REWARDS.win
-    const mvpLC = (playerStats.mvps || 0) * COIN_REWARDS.mvp
-    const ratedMatches = new Set()
-    Object.values(ratings || {}).forEach(pRatings => {
-      pRatings.forEach(r => { if (r.ratedBy === playerId && r.matchId) ratedMatches.add(r.matchId) })
-    })
-    const ratedLC = ratedMatches.size * COIN_REWARDS.ratedMatch
-    const userId = Object.entries(userLinks || {}).find(([, d]) => d?.playerId === playerId)?.[0]
-    let predWon = 0, predLost = 0, predPending = 0, spent = 0
-    if (userId) {
-      Object.entries(predictions || {}).forEach(([matchId, matchPreds]) => {
-        const pred = matchPreds?.[userId]
-        if (!pred) return
-        const match = matches.find(m => m.id === (pred.matchId || matchId))
-        const bet = getPredictionBet(pred)
-        if (!match?.winner) { predPending += bet; return }
-        if (pred.prediction === match.winner) {
-          const { totalWhite, totalBlack } = getPoolTotalsForMatch(match.id || matchId)
-          const totalWinSide = match.winner === 'white' ? totalWhite : totalBlack
-          const totalLoseSide = match.winner === 'white' ? totalBlack : totalWhite
-          const poolWin = totalWinSide > 0 && totalLoseSide > 0 ? Math.round((bet / totalWinSide) * totalLoseSide) : 0
-          predWon += poolWin
-        } else { predLost += bet }
-      })
-      spent = userLinks?.[userId]?.lukcoinsSpent || 0
-    }
-    const userId2 = Object.entries(userLinks || {}).find(([, d]) => d?.playerId === playerId)?.[0]
-    const adjustment = userId2 ? (userLinks?.[userId2]?.lukcoinsAdjustment || 0) : 0
-    return { played: playerStats.played, playedLC, wins: playerStats.wins, winLC, mvps: playerStats.mvps || 0, mvpLC, ratedCount: ratedMatches.size, ratedLC, predWon, predLost, predPending, spent, adjustment }
-  }
-
-  const getXPBreakdown = (playerId) => {
-    const playerMatches = matches.filter(m => m.teamWhite?.includes(playerId) || m.teamBlack?.includes(playerId))
-    let participationXP = 0, winXP = 0, mvpXP = 0, ratingXP = 0
-    playerMatches.forEach(match => {
-      const br = getMatchXpBreakdown(playerId, match)
-      participationXP += br.participation
-      winXP += br.win
-      mvpXP += br.mvp
-      ratingXP += br.rating
-    })
-    const linkedUserId = Object.entries(userLinks || {}).find(([, d]) => d?.playerId === playerId)?.[0]
-    let boostXP = 0
-    if (linkedUserId) {
-      const appliedMatchId = userLinks?.[linkedUserId]?.xpBoostAppliedMatchId
-      const multiplier = userLinks?.[linkedUserId]?.xpBoostAppliedMultiplier || 1
-      if (appliedMatchId && multiplier > 1) {
-        const match = matches.find(m => m.id === appliedMatchId)
-        if (match) boostXP = Math.round(getMatchXP(playerId, match) * (multiplier - 1))
-      }
-    }
-    return { played: playerMatches.length, participationXP, wins: Math.round(winXP / 25), winXP, mvps: Math.round(mvpXP / 50), mvpXP, ratingXP, boostXP, total: participationXP + winXP + mvpXP + ratingXP + boostXP }
-  }
-
   // ============ HANDLERS ============
 
   const handleAdminLogout = () => {
@@ -979,361 +748,6 @@ function App() {
   const openAddEditPlayerModal = () => {
     closePlayerModal()
     setShowPlayerModal(true)
-  }
-
-  const canPredictMatch = (match) => {
-    const start = getMatchStartDate(match)
-    if (!start) return true
-    const cutoff = new Date(start.getTime() - 10 * 60 * 1000)
-    return new Date() < cutoff
-  }
-
-  // ============ PREDICTION HANDLERS ============
-  
-  const { calculateTeamProbability } = matchBuilder
-
-  // `preselectedTeam` lets the Hoy screen jump straight into the modal with the
-  // side the user tapped already chosen.
-  const openPredictionModal = (match, preselectedTeam = null) => {
-    if (!user || !userPlayer) {
-      showToast('error', 'Debes iniciar sesión para predecir')
-      return
-    }
-    if (match.winner) {
-      showToast('error', 'Este partido ya terminó')
-      return
-    }
-    if (!canPredictMatch(match)) {
-      showToast('error', 'Predicciones cerradas (10 min antes del partido)')
-      return
-    }
-    if (predictions[match.id]?.[user.uid]) {
-      showToast('error', 'Ya hiciste tu predicción para este partido')
-      return
-    }
-    setPredictionMatch(match)
-    setSelectedPrediction(preselectedTeam === 'white' || preselectedTeam === 'black' ? preselectedTeam : null)
-    setPredictedMvpId('')
-    setPredictedScoreWhite('')
-    setPredictedScoreBlack('')
-    setShowPredictionModal(true)
-  }
-
-  const closePredictionModal = () => {
-    setShowPredictionModal(false)
-    setPredictionMatch(null)
-    setSelectedPrediction(null)
-    setCoinBet(10)
-    setPredictedMvpId('')
-    setPredictedScoreWhite('')
-    setPredictedScoreBlack('')
-  }
-
-  const spendLukCoins = async (
-    amount,
-    {
-      cosmeticsUpdate = null,
-      boostUpdate = null,
-      avatarUpdate = null,
-      purchaseMeta = null,
-      successMessage = null,
-      errorMessage = 'No se pudo completar la compra',
-    } = {}
-  ) => {
-    if (!user || !userPlayer) return { ok: false, reason: 'auth_required' }
-    if (amount < 0) return { ok: false, reason: 'invalid_amount' }
-    const hasAnyChange = !!(
-      cosmeticsUpdate ||
-      boostUpdate ||
-      avatarUpdate ||
-      purchaseMeta ||
-      amount > 0
-    )
-    if (!hasAnyChange) return { ok: false, reason: 'no_changes' }
-
-    const currentCoins = calculateLukCoins(userPlayer)
-    if (amount > currentCoins) {
-      showToast('error', 'No tienes suficientes LukCoins')
-      return { ok: false, reason: 'insufficient_funds' }
-    }
-    const currentLink = userLinks?.[user.uid] || {}
-    const newSpent = (currentLink.lukcoinsSpent || 0) + amount
-    const newCosmetics = cosmeticsUpdate
-      ? { ...(currentLink.cosmetics || {}), ...cosmeticsUpdate }
-      : currentLink.cosmetics || {}
-    const nextBoost = boostUpdate
-      ? {
-          multiplier: boostUpdate.multiplier,
-          purchasedAt: new Date().toISOString(),
-        }
-      : currentLink.xpBoostPending || null
-    const currentHistory = Array.isArray(currentLink.purchaseHistory)
-      ? currentLink.purchaseHistory
-      : []
-    const nowIso = new Date().toISOString()
-
-    const currentAvatar = createAvatarState(currentLink.avatar || {})
-    let nextAvatar = currentAvatar
-    if (avatarUpdate) {
-      const inventoryAdd = avatarUpdate.inventoryAdd || {}
-      const loadoutPatch = avatarUpdate.loadoutPatch || {}
-      const clonedInventory = Object.entries(currentAvatar.inventory || {}).reduce((acc, [slot, values]) => {
-        acc[slot] = { ...(values || {}) }
-        return acc
-      }, {})
-      nextAvatar = {
-        loadout: { ...currentAvatar.loadout },
-        inventory: clonedInventory,
-      }
-
-      Object.entries(inventoryAdd).forEach(([slot, values]) => {
-        if (!nextAvatar.inventory[slot]) nextAvatar.inventory[slot] = {}
-        const slotValues = Array.isArray(values) ? values : [values]
-        slotValues.forEach(value => {
-          if (typeof value === 'string' && value.trim()) {
-            nextAvatar.inventory[slot][value] = true
-          }
-        })
-      })
-
-      Object.entries(loadoutPatch).forEach(([slot, value]) => {
-        if (typeof value !== 'string' || !value.trim()) return
-        if (!nextAvatar.inventory[slot]) nextAvatar.inventory[slot] = {}
-        nextAvatar.inventory[slot][value] = true
-        nextAvatar.loadout[slot] = value
-      })
-    }
-
-    const purchaseEntry = purchaseMeta
-      ? {
-          id: `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
-          title: purchaseMeta.title || 'Compra',
-          itemId: purchaseMeta.itemId || null,
-          kind: purchaseMeta.kind || 'item',
-          category: purchaseMeta.category || 'general',
-          rarity: purchaseMeta.rarity || 'common',
-          source: purchaseMeta.source || 'store',
-          price: amount,
-          createdAt: nowIso,
-        }
-      : null
-
-    try {
-      const updatePayload = {
-        lukcoinsSpent: newSpent,
-        cosmetics: newCosmetics,
-        xpBoostPending: nextBoost,
-        updatedAt: nowIso,
-      }
-      if (avatarUpdate) {
-        updatePayload.avatar = nextAvatar
-      }
-      if (purchaseEntry) {
-        updatePayload.purchaseHistory = [purchaseEntry, ...currentHistory].slice(0, 20)
-      }
-
-      await setDoc(
-        doc(db, 'userLinks', user.uid),
-        updatePayload,
-        { merge: true }
-      )
-      showToast('success', successMessage || (amount > 0 ? 'Compra realizada' : 'Actualizacion guardada'))
-      return { ok: true }
-    } catch (error) {
-      console.error('Error saving LukCoins purchase:', error)
-      showToast('error', errorMessage)
-      return { ok: false, reason: 'save_error' }
-    }
-  }
-
-  useEffect(() => {
-    if (!user || !userPlayer || !dataLoaded) return
-    const link = userLinks?.[user.uid]
-    const shownMap = link?.xpMatchShown || {}
-    const eligibleMatches = matches
-      .filter(m => m.winner && (m.teamWhite?.includes(userPlayer) || m.teamBlack?.includes(userPlayer)))
-      .sort((a, b) => new Date(b.date) - new Date(a.date))
-
-    const nextMatch = eligibleMatches.find(m => {
-      if (shownMap[m.id]) return false
-      const totalRatings = Object.values(ratings || {}).reduce((count, playerRatings) => {
-        return count + playerRatings.filter(r => r.matchId === m.id).length
-      }, 0)
-      return totalRatings >= 5
-    })
-    if (!nextMatch) return
-
-    const breakdown = getMatchXpBreakdown(userPlayer, nextMatch)
-    const baseXp = breakdown.total
-    let bonusXp = 0
-    if (link?.xpBoostAppliedMatchId === nextMatch.id && link?.xpBoostAppliedMultiplier > 1) {
-      bonusXp = baseXp * (link.xpBoostAppliedMultiplier - 1)
-    }
-
-    setMatchXpData({
-      match: nextMatch,
-      baseXp,
-      bonusXp,
-      totalXp: baseXp + bonusXp,
-      multiplier: link?.xpBoostAppliedMultiplier || 1,
-      breakdown,
-    })
-    setShowMatchXpModal(true)
-  }, [user, userPlayer, dataLoaded, matches, ratings, userLinks])
-
-  const closeMatchXpModal = async () => {
-    setShowMatchXpModal(false)
-    if (!user || !matchXpData?.match?.id) return
-    try {
-      const currentShown = userLinks?.[user.uid]?.xpMatchShown || {}
-      await setDoc(
-        doc(db, 'userLinks', user.uid),
-        {
-          xpMatchShown: {
-            ...currentShown,
-            [matchXpData.match.id]: true,
-          },
-          updatedAt: new Date().toISOString(),
-        },
-        { merge: true }
-      )
-    } catch (error) {
-      console.error('Error saving XP modal state:', error)
-    } finally {
-      setMatchXpData(null)
-    }
-  }
-
-  useEffect(() => {
-    if (!user || !userPlayer) return
-    const link = userLinks?.[user.uid]
-    if (!link?.xpBoostPending || link?.xpBoostAppliedMatchId) return
-
-    const purchasedAt = new Date(link.xpBoostPending.purchasedAt || 0)
-    const playerMatches = matches
-      .filter(m => m.teamWhite?.includes(userPlayer) || m.teamBlack?.includes(userPlayer))
-      .sort((a, b) => new Date(a.date) - new Date(b.date))
-
-    const nextMatch = playerMatches.find(m => new Date(m.date) >= purchasedAt)
-    if (!nextMatch) return
-
-    const applyBoost = async () => {
-      try {
-        await setDoc(
-          doc(db, 'userLinks', user.uid),
-          {
-            xpBoostAppliedMatchId: nextMatch.id,
-            xpBoostAppliedMultiplier: link.xpBoostPending.multiplier,
-            xpBoostPending: null,
-            updatedAt: new Date().toISOString(),
-          },
-          { merge: true }
-        )
-      } catch (error) {
-        console.error('Error applying XP boost:', error)
-      }
-    }
-    applyBoost()
-  }, [user, userPlayer, userLinks, matches])
-
-  const submitPrediction = async () => {
-    if (!selectedPrediction || !predictionMatch || !user) {
-      showToast('error', 'Selecciona un equipo')
-      return
-    }
-    if (!canPredictMatch(predictionMatch)) {
-      showToast('error', 'Predicciones cerradas (10 min antes del partido)')
-      return
-    }
-    
-    // Check if user has enough LukCoins
-    const currentCoins = userPlayer ? calculateLukCoins(userPlayer) : 0
-    if (coinBet > currentCoins) {
-      showToast('error', `No tienes suficientes LukCoins (tienes ${currentCoins})`)
-      return
-    }
-
-    const normalizedScoreWhite = predictedScoreWhite === '' ? null : Number(predictedScoreWhite)
-    const normalizedScoreBlack = predictedScoreBlack === '' ? null : Number(predictedScoreBlack)
-    const hasScorePrediction = normalizedScoreWhite !== null || normalizedScoreBlack !== null
-    if (hasScorePrediction && (normalizedScoreWhite === null || normalizedScoreBlack === null)) {
-      showToast('error', 'Si predices marcador, completa ambos goles')
-      return
-    }
-    if (hasScorePrediction) {
-      const invalidScore = !Number.isInteger(normalizedScoreWhite)
-        || !Number.isInteger(normalizedScoreBlack)
-        || normalizedScoreWhite < 0
-        || normalizedScoreBlack < 0
-        || normalizedScoreWhite > 30
-        || normalizedScoreBlack > 30
-      if (invalidScore) {
-        showToast('error', 'Marcador inválido. Usa números enteros entre 0 y 30')
-        return
-      }
-      const winnerFromScore = normalizedScoreWhite === normalizedScoreBlack
-        ? 'tie'
-        : normalizedScoreWhite > normalizedScoreBlack
-          ? 'white'
-          : 'black'
-      if (winnerFromScore === 'tie') {
-        showToast('error', 'El marcador no puede ser empate porque solo se predice ganador')
-        return
-      }
-      if (winnerFromScore !== selectedPrediction) {
-        showToast('error', 'Tu marcador no coincide con el equipo seleccionado')
-        return
-      }
-    }
-
-    const allMatchPlayers = [...(predictionMatch.teamWhite || []), ...(predictionMatch.teamBlack || [])]
-    if (predictedMvpId && !allMatchPlayers.includes(predictedMvpId)) {
-      showToast('error', 'El MVP probable seleccionado no es válido')
-      return
-    }
-    
-    try {
-      const predictionId = `${user.uid}_${predictionMatch.id}`
-      const probability = calculateTeamProbability(predictionMatch)
-      const winningOdds = selectedPrediction === 'white' ? probability.white : probability.black
-      const potentialWin = getPoolPotentialWin(predictionMatch.id, selectedPrediction, coinBet)
-      const userLink = userLinks?.[user.uid]
-      const displayName = userLink?.userName || user?.displayName || user?.email?.split('@')[0] || 'Usuario'
-      const userEmail = userLink?.userEmail || user?.email || ''
-      const userPhoto = userLink?.userPhoto || user?.photoURL || ''
-      
-      await setDoc(doc(db, 'predictions', predictionId), {
-        odedBy: user.uid,
-        matchId: predictionMatch.id,
-        prediction: selectedPrediction,
-        xpBet: coinBet,
-        potentialWin: potentialWin,
-        lukCoinsBet: coinBet,
-        lukCoinsWin: potentialWin,
-        probability: winningOdds,
-        predictedMvpId: predictedMvpId || '',
-        predictedScoreWhite: hasScorePrediction ? normalizedScoreWhite : null,
-        predictedScoreBlack: hasScorePrediction ? normalizedScoreBlack : null,
-        userName: displayName,
-        userEmail: userEmail,
-        userPhoto: userPhoto,
-        timestamp: new Date().toISOString(),
-        resolved: false
-      })
-      await logActivity('prediction_create', {
-        matchId: predictionMatch.id,
-        prediction: selectedPrediction,
-        bet: coinBet,
-        predictedMvpId: predictedMvpId || null,
-        predictedScoreWhite: hasScorePrediction ? normalizedScoreWhite : null,
-        predictedScoreBlack: hasScorePrediction ? normalizedScoreBlack : null,
-      })
-      showToast('success', `¡Apostaste ${coinBet} LukCoins al Equipo ${selectedPrediction === 'white' ? 'Blanco' : 'Negro'}!`)
-      closePredictionModal()
-    } catch (error) {
-      console.error('Error saving prediction:', error)
-      showToast('error', 'Error al guardar predicción')
-    }
   }
 
   const triggerMVPConfetti = (matchId, mvpPlayerId) => {
@@ -1638,6 +1052,26 @@ function App() {
     }
   }
 
+  /* Writes the score and nothing else, so teams, positions and whether the
+     ratings are open stay exactly as they were. */
+  const saveMatchResult = async (match, { scoreWhite, scoreBlack }) => {
+    const winner = winnerFromScore(scoreWhite, scoreBlack)
+    try {
+      await updateDoc(doc(db, 'matches', match.id), { scoreWhite, scoreBlack, winner })
+      await logActivity('match_result', {
+        matchId: match.id,
+        before: { scoreWhite: match.scoreWhite ?? null, scoreBlack: match.scoreBlack ?? null, winner: match.winner || '' },
+        after: { scoreWhite, scoreBlack, winner },
+      })
+      showToast('success', 'Resultado guardado')
+      return true
+    } catch (error) {
+      console.error('Error saving result:', error)
+      showToast('error', 'No se pudo guardar el resultado. Intenta de nuevo.')
+      return false
+    }
+  }
+
   const blockUser = async userId => {
     if (!userId) return
     const newList = [...blockedUsers, userId]
@@ -1652,16 +1086,6 @@ function App() {
     await setDoc(doc(db, 'settings', 'blockedUsers'), { list: newList })
     await logActivity('user_unblock', { userId })
     showToast('success', 'Usuario desbloqueado')
-  }
-
-  const adjustLukCoins = async (userId, amount, reason) => {
-    if (!userId || !amount) return
-    const linkRef = doc(db, 'userLinks', userId)
-    const current = userLinks?.[userId]?.lukcoinsAdjustment || 0
-    const newAdjustment = current + parseInt(amount)
-    await updateDoc(linkRef, { lukcoinsAdjustment: newAdjustment })
-    await logActivity('lukcoins_adjust', { userId, amount: parseInt(amount), reason, newTotal: newAdjustment })
-    showToast('success', `${parseInt(amount) >= 0 ? '+' : ''}${amount} LC ajustados`)
   }
 
   const blockRating = async (userId, matchId) => {
@@ -1698,27 +1122,6 @@ function App() {
       await logActivity('rating_unblock_global', { userId })
       showToast('success', 'Acceso a calificaciones restaurado')
     }
-  }
-
-  const removeUserPredictions = async userId => {
-    if (!userId) return
-    const confirmed = await askConfirmation({
-      title: 'Borrar predicciones',
-      message: '¿Eliminar todas las predicciones de este usuario?',
-      confirmText: 'Borrar predicciones',
-    })
-    if (!confirmed) return
-    const predsQuery = query(collection(db, 'predictions'), where('odedBy', '==', userId))
-    const snapshot = await getDocs(predsQuery)
-    if (snapshot.empty) {
-      showToast('info', 'No hay predicciones para borrar')
-      return
-    }
-    const batch = writeBatch(db)
-    snapshot.docs.forEach(docSnap => batch.delete(doc(db, 'predictions', docSnap.id)))
-    await batch.commit()
-    await logActivity('prediction_bulk_delete', { userId, count: snapshot.docs.length })
-    showToast('success', 'Predicciones eliminadas')
   }
 
   const unlinkUser = async userId => {
@@ -1778,15 +1181,6 @@ function App() {
     await batch.commit()
     await logActivity('ratings_rater_delete', { raterId, raterName, matchId, count: ratingsToDelete.length })
     showToast('success', `Calificaciones de ${raterName} eliminadas`)
-  }
-
-  const getExportRange = () => {
-    const start = adminExportStart ? new Date(adminExportStart) : null
-    const end = adminExportEnd ? new Date(adminExportEnd) : null
-    if (end) {
-      end.setHours(23, 59, 59, 999)
-    }
-    return { start, end }
   }
 
   // Admin user linking
@@ -1892,14 +1286,8 @@ function App() {
     setGlobalSearchQuery('')
   }, [])
 
-  const lukCoins = userPlayer ? calculateLukCoins(userPlayer) : 0
-  const userXP = userPlayer ? calculateXP(userPlayer) : 0
-  const lcBreakdown = userPlayer ? getLCBreakdown(userPlayer) : null
-  const xpBreakdown = userPlayer ? getXPBreakdown(userPlayer) : null
   const matchById = new Map(matches.map(m => [m.id, m]))
   const ratingsList = Object.values(ratings || {}).flat()
-  const predictionsList = Object.values(predictions || {}).flatMap(matchPreds => Object.values(matchPreds || {}))
-
   const isWithinDays = (dateValue, days) => {
     if (!dateValue) return false
     const d = new Date(dateValue)
@@ -1913,11 +1301,8 @@ function App() {
     const match = matchById.get(r.matchId)
     return match ? isWithinDays(match.date, 7) : isWithinDays(r.timestamp, 7)
   })
-  const predictionsLast7 = predictionsList.filter(p => isWithinDays(p.timestamp, 7))
-
   const activeUsersLast7 = new Set([
     ...ratingsLast7.map(r => r.ratedBy),
-    ...predictionsLast7.map(p => p.odedBy),
   ])
 
   const alerts = []
@@ -1929,18 +1314,11 @@ function App() {
   if (highRatings.length >= 5) {
     alerts.push({ level: 'info', message: `Calificaciones muy altas esta semana: ${highRatings.length}` })
   }
-  const predictionSpikes = matches
-    .map(m => ({ matchId: m.id, count: Object.keys(predictions?.[m.id] || {}).length }))
-    .filter(item => item.count >= 10)
-  predictionSpikes.slice(0, 3).forEach(spike => {
-    alerts.push({ level: 'warning', message: `Pico de predicciones en partido ${spike.matchId}: ${spike.count}` })
-  })
-
   const globalSearchResults = useMemo(() => {
     const queryText = globalSearchQuery.trim().toLowerCase()
     const tabs = [
       { id: 'tab-stats', type: 'tab', tab: 'stats', title: 'Ranking', subtitle: 'Abrir ranking general', search: 'ranking estadísticas jugadores calificaciones' },
-      { id: 'tab-matches', type: 'tab', tab: 'matches', title: 'Partidos', subtitle: 'Ver historial y próximos partidos', search: 'partidos matches calendario predicciones' },
+      { id: 'tab-matches', type: 'tab', tab: 'matches', title: 'Partidos', subtitle: 'Ver historial y próximos partidos', search: 'partidos matches calendario historial' },
       { id: 'tab-analytics', type: 'tab', tab: 'analytics', title: 'Análisis', subtitle: 'Ver analítica avanzada', search: 'analytics analisis records roles comparar' },
     ]
     const adminTabs = isAdmin ? [
@@ -2015,10 +1393,8 @@ function App() {
         onAdminLogout={handleAdminLogout}
         onOpenSearch={() => setShowGlobalSearch(true)}
         onShowProfile={() => setActiveTab('profile')}
-        lukCoins={lukCoins}
-        userXP={userXP}
-        lcBreakdown={lcBreakdown}
-        xpBreakdown={xpBreakdown}
+        canUseAssistant={Boolean(user && userPlayer)}
+        onOpenAssistant={() => setStatsAssistantOpen(true)}
       />
       {/* Nav — fixed bottom on mobile, top tabs on desktop */}
       <BottomNav />
@@ -2050,12 +1426,9 @@ function App() {
         </nav>
       )}
 
-      {/* Pending Ratings & Predictions Notification */}
+      {/* Pending Ratings Notification */}
       {(activeTab === 'stats' || activeTab === 'matches') && (
-        <PendingRatingsNotification 
-          onOpenRatingModal={openRatingModal} 
-          onOpenPrediction={openPredictionModal}
-        />
+        <PendingRatingsNotification onOpenRatingModal={openRatingModal} />
       )}
 
       {/* Loading State - Home */}
@@ -2084,9 +1457,6 @@ function App() {
           playerOfWeek={getPlayerOfWeek()}
           playerOfMonth={getPlayerOfMonth()}
           onPlayerClick={showProfile}
-          calculateXP={calculateXP}
-          getRank={getRank}
-          getRankIcon={getRankIcon}
           getWinRateClass={getWinRateClass}
           getRatingClass={getRatingClass}
           weeklyHistory={getWeeklyWinners(8)}
@@ -2102,13 +1472,10 @@ function App() {
           stats={stats}
           matches={matches}
           ratings={ratings}
-          predictions={predictions}
           userLinks={userLinks}
           positionAnalytics={positionAnalytics}
           getPlayerPhoto={getPlayerPhoto}
           getPlayerName={getPlayerName}
-          calculateXP={calculateXP}
-          getRank={getRank}
         />
       )}
 
@@ -2119,8 +1486,8 @@ function App() {
           onOpenEditMatch={(match) => { matchBuilder.openEditMatch(match); setActiveTab('new') }}
           onDeleteMatch={handleDeleteMatch}
           onToggleRatings={toggleMatchRatings}
-          onOpenPrediction={openPredictionModal}
-          canPredictMatch={canPredictMatch}
+          onSaveResult={saveMatchResult}
+          onNewMatch={() => { matchBuilder.startNewMatch(); setActiveTab('new') }}
           triggerMVPConfetti={triggerMVPConfetti}
         />
       )}
@@ -2378,25 +1745,6 @@ function App() {
               return { id: player.id, name: player.name, count, type }
             }).filter(s => s.count >= 2).sort((a, b) => b.count - a.count)
 
-            // Prediction accuracy
-            const predAccuracy = Object.entries(userLinks)
-              .filter(([, d]) => d?.playerId)
-              .map(([uid, data]) => {
-                let won = 0, lost = 0
-                Object.entries(predictions || {}).forEach(([matchId, matchPreds]) => {
-                  const pred = matchPreds?.[uid]
-                  if (!pred) return
-                  const match = matches.find(m => m.id === (pred.matchId || matchId))
-                  if (!match?.winner) return
-                  if (pred.prediction === match.winner) won++
-                  else lost++
-                })
-                const total = won + lost
-                return { playerId: data.playerId, name: getPlayerName(data.playerId), won, lost, total, pct: total > 0 ? Math.round((won / total) * 100) : null }
-              })
-              .filter(p => p.total >= 2)
-              .sort((a, b) => (b.pct || 0) - (a.pct || 0))
-
             return (
               <div className="analytics-pane">
                 {/* Win Streaks */}
@@ -2418,34 +1766,6 @@ function App() {
                           <span className={`streak-badge ${s.type}`}>
                             {s.count} {s.type === 'win' ? 'victorias' : s.type === 'loss' ? 'derrotas' : 'empates'} seguidas
                           </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* Prediction Accuracy */}
-                {predAccuracy.length > 0 && (
-                  <div className="records-section-block">
-                    <h4 className="records-block-title">
-                      <AppIcon name="coins" size={13} /> Precisión de Predicciones
-                    </h4>
-                    <div className="pred-accuracy-list">
-                      {predAccuracy.map((p, idx) => (
-                        <div key={p.playerId} className="pred-acc-row">
-                          <span className="pred-acc-pos">#{idx + 1}</span>
-                          <AvatarImage
-                            src={getPlayerPhoto(p.playerId)}
-                            name={p.name}
-                            imgClassName="pred-acc-avatar"
-                            fallbackClassName="pred-acc-avatar-ph"
-                          />
-                          <span className="pred-acc-name">{p.name.split(' ')[0]}</span>
-                          <div className="pred-acc-bar-wrap">
-                            <div className="pred-acc-bar" style={{ width: `${p.pct}%` }} />
-                          </div>
-                          <span className="pred-acc-pct">{p.pct}%</span>
-                          <span className="pred-acc-record">{p.won}V-{p.lost}D</span>
                         </div>
                       ))}
                     </div>
@@ -2845,8 +2165,6 @@ function App() {
           {analyticsView === 'compare' && h2hPlayer1 && (() => {
             const playerData = stats.find(s => s.id === h2hPlayer1)
             const playerRatings = ratings[h2hPlayer1] || []
-            const xp = calculateXP(h2hPlayer1)
-            const rank = getRank(xp)
             
             // Calculate performance by match
             const matchPerformance = matches
@@ -2912,9 +2230,6 @@ function App() {
                     />
                     <div className="asc-info">
                       <h3>{getPlayerName(h2hPlayer1)}</h3>
-                      <div className="asc-rank" style={{ color: rank?.color || '#CD7F32' }}>
-                        {getRankIcon(rank?.key || 'bronce', 18)} {rank?.name || 'Bronce'}
-                      </div>
                     </div>
                   </div>
                   <div className="asc-stats">
@@ -2931,8 +2246,8 @@ function App() {
                       <span className="asc-stat-label">MVPs</span>
                     </div>
                     <div className="asc-stat">
-                      <span className="asc-stat-value">{xp}</span>
-                      <span className="asc-stat-label">XP</span>
+                      <span className="asc-stat-value">{playerData?.played || 0}</span>
+                      <span className="asc-stat-label">Partidos</span>
                     </div>
                   </div>
                 </div>
@@ -3178,13 +2493,6 @@ function App() {
               </div>
             </div>
             <div className="dash-stat-card">
-              <div className="dash-stat-icon"><AppIcon name="coins" size={18} /></div>
-              <div className="dash-stat-info">
-                <span className="dash-stat-value">{predictionsLast7.length}</span>
-                <span className="dash-stat-label">Predicciones (7 días)</span>
-              </div>
-            </div>
-            <div className="dash-stat-card">
               <div className="dash-stat-icon"><AppIcon name="check" size={18} /></div>
               <div className="dash-stat-info">
                 <span className="dash-stat-value">{activeUsersLast7.size}</span>
@@ -3376,7 +2684,7 @@ function App() {
                 <span className="tool-icon"><AppIcon name="shield" size={16} /></span>
                 <h3 className="tool-title">Moderación Rápida</h3>
               </div>
-              <p className="tool-desc">Bloquear, desvincular o limpiar predicciones</p>
+              <p className="tool-desc">Bloquear o desvincular</p>
               <div className="moderation-form">
                 <select
                   className="block-user-select"
@@ -3404,12 +2712,6 @@ function App() {
                   </button>
                   <button
                     className="block-btn secondary"
-                    onClick={() => removeUserPredictions(moderationUserId)}
-                  >
-                    Borrar predicciones
-                  </button>
-                  <button
-                    className="block-btn secondary"
                     onClick={() => unlinkUser(moderationUserId)}
                   >
                     Desvincular
@@ -3432,173 +2734,6 @@ function App() {
                 <p className="no-data-text">Sin bloqueados</p>
               )}
             </div>
-
-            {/* LukCoins Management — Super Admin only */}
-            {SUPER_ADMIN_EMAIL && user?.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase() && (
-              <div className="tool-card wide">
-                <div className="tool-header">
-                  <span className="tool-icon">🪙</span>
-                  <h3 className="tool-title">Gestión de LukCoins</h3>
-                </div>
-                <p className="tool-desc">Ajustar saldo de cualquier jugador vinculado</p>
-
-                {/* Balance overview */}
-                <div className="lc-balance-list lc-balance-list-grid">
-                  {Object.entries(userLinks)
-                    .filter(([, d]) => d?.playerId)
-                    .sort((a, b) => calculateLukCoins(b[1].playerId) - calculateLukCoins(a[1].playerId))
-                    .map(([uid, data]) => {
-                      const pid = data.playerId
-                      const pStats = stats.find(s => s.id === pid)
-                      if (!pStats) return null
-                      const balance = calculateLukCoins(pid)
-                      const adj = data.lukcoinsAdjustment || 0
-                      const isExpanded = expandedLcUserId === uid
-                      const breakdown = isExpanded ? getLCBreakdown(pid) : null
-                      return (
-                        <div key={uid} className="lc-bal-row-wrap">
-                          <button
-                            className={`lc-bal-row ${isExpanded ? 'expanded' : ''}`}
-                            onClick={() => setExpandedLcUserId(isExpanded ? null : uid)}
-                          >
-                            <div className="lc-bal-info">
-                              {data.userPhoto && <img src={data.userPhoto} alt="" className="lc-bal-avatar" />}
-                              <div>
-                                <span className="lc-bal-name">{data.userName || data.userEmail?.split('@')[0]}</span>
-                                <span className="lc-bal-player">{getPlayerName(pid)}</span>
-                              </div>
-                            </div>
-                            <div className="lc-bal-right">
-                              {adj !== 0 && <span className={`lc-bal-adj ${adj > 0 ? 'pos' : 'neg'}`}>{adj > 0 ? '+' : ''}{adj}</span>}
-                              <span className="lc-bal-total">{balance} LC</span>
-                              <span className="lc-bal-chevron">{isExpanded ? '▲' : '▼'}</span>
-                            </div>
-                          </button>
-                          {isExpanded && breakdown && (
-                            <div className="lc-bal-breakdown">
-                              <div className="lc-bd-row">
-                                <span>Participar ({breakdown.played} partidos)</span>
-                                <span className="lc-bd-val pos">+{breakdown.playedLC}</span>
-                              </div>
-                              <div className="lc-bd-row">
-                                <span>Victorias ({breakdown.wins})</span>
-                                <span className="lc-bd-val pos">+{breakdown.winLC}</span>
-                              </div>
-                              <div className="lc-bd-row">
-                                <span>MVPs ({breakdown.mvps})</span>
-                                <span className="lc-bd-val pos">+{breakdown.mvpLC}</span>
-                              </div>
-                              {breakdown.ratedCount > 0 && (
-                                <div className="lc-bd-row">
-                                  <span>Calificar ({breakdown.ratedCount} partidos)</span>
-                                  <span className="lc-bd-val pos">+{breakdown.ratedLC}</span>
-                                </div>
-                              )}
-                              {breakdown.predWon > 0 && (
-                                <div className="lc-bd-row">
-                                  <span>Predicciones ganadas</span>
-                                  <span className="lc-bd-val pos">+{breakdown.predWon}</span>
-                                </div>
-                              )}
-                              {breakdown.predLost > 0 && (
-                                <div className="lc-bd-row">
-                                  <span>Predicciones perdidas</span>
-                                  <span className="lc-bd-val neg">-{breakdown.predLost}</span>
-                                </div>
-                              )}
-                              {breakdown.predPending > 0 && (
-                                <div className="lc-bd-row">
-                                  <span>En espera (apostado)</span>
-                                  <span className="lc-bd-val neg">-{breakdown.predPending}</span>
-                                </div>
-                              )}
-                              {breakdown.spent > 0 && (
-                                <div className="lc-bd-row">
-                                  <span>Gastado en tienda</span>
-                                  <span className="lc-bd-val neg">-{breakdown.spent}</span>
-                                </div>
-                              )}
-                              {breakdown.adjustment !== 0 && (
-                                <div className="lc-bd-row">
-                                  <span>Ajuste admin</span>
-                                  <span className={`lc-bd-val ${breakdown.adjustment > 0 ? 'pos' : 'neg'}`}>{breakdown.adjustment > 0 ? '+' : ''}{breakdown.adjustment}</span>
-                                </div>
-                              )}
-                              <div className="lc-bd-total">
-                                <span>Total disponible</span>
-                                <span>{balance} LC</span>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      )
-                    })
-                    .filter(Boolean)
-                  }
-                </div>
-
-                {/* Adjust form */}
-                <div className="lc-adjust-form">
-                  <select
-                    value={lcAdjustUserId}
-                    onChange={e => setLcAdjustUserId(e.target.value)}
-                    className="block-user-select"
-                  >
-                    <option value="">Seleccionar usuario...</option>
-                    {Object.entries(userLinks)
-                      .filter(([, d]) => d?.playerId)
-                      .map(([uid, data]) => (
-                        <option key={uid} value={uid}>
-                          {data.userName || data.userEmail} — {getPlayerName(data.playerId)}
-                        </option>
-                      ))
-                    }
-                  </select>
-                  <div className="lc-adjust-inputs">
-                    <input
-                      type="number"
-                      placeholder="Cantidad (+ o -)"
-                      value={lcAdjustAmount}
-                      onChange={e => setLcAdjustAmount(e.target.value)}
-                      className="lc-amount-input"
-                    />
-                    <input
-                      type="text"
-                      placeholder="Motivo (opcional)"
-                      value={lcAdjustReason}
-                      onChange={e => setLcAdjustReason(e.target.value)}
-                      className="lc-reason-input"
-                    />
-                  </div>
-                  <div className="lc-adjust-actions">
-                    <button
-                      className="block-btn"
-                      disabled={!lcAdjustUserId || !lcAdjustAmount}
-                      onClick={async () => {
-                        await adjustLukCoins(lcAdjustUserId, lcAdjustAmount, lcAdjustReason)
-                        setLcAdjustAmount('')
-                        setLcAdjustReason('')
-                      }}
-                    >
-                      Aplicar ajuste
-                    </button>
-                    {lcAdjustUserId && (userLinks[lcAdjustUserId]?.lukcoinsAdjustment || 0) !== 0 && (
-                      <button
-                        className="block-btn secondary"
-                        onClick={async () => {
-                          const linkRef = doc(db, 'userLinks', lcAdjustUserId)
-                          await updateDoc(linkRef, { lukcoinsAdjustment: 0 })
-                          await logActivity('lukcoins_reset', { userId: lcAdjustUserId })
-                          showToast('success', 'Ajuste reiniciado a 0')
-                        }}
-                      >
-                        Resetear ajuste
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
 
             {/* Rating Restrictions */}
             <div className="tool-card">
@@ -3715,7 +2850,7 @@ function App() {
                         onClick={async () => {
                           const confirmed = await askConfirmation({
                             title: 'Quitar ganador',
-                            message: '¿Quitar el ganador para reabrir predicciones de este partido?',
+                            message: '¿Quitar el ganador? Si el partido tiene marcador, el marcador se queda guardado.',
                             confirmText: 'Quitar ganador',
                             tone: 'warning',
                           })
@@ -3797,88 +2932,6 @@ function App() {
               </div>
             </div>
 
-            {/* Exportar Datos */}
-            <div className="tool-card">
-              <div className="tool-header">
-                <span className="tool-icon"><AppIcon name="download" size={16} /></span>
-                <h3 className="tool-title">Exportar Datos</h3>
-              </div>
-              <p className="tool-desc">Exporta por rango de fechas</p>
-              <div className="export-range">
-                <label>
-                  <span>Desde</span>
-                  <input
-                    type="date"
-                    value={adminExportStart}
-                    onChange={e => setAdminExportStart(e.target.value)}
-                  />
-                </label>
-                <label>
-                  <span>Hasta</span>
-                  <input
-                    type="date"
-                    value={adminExportEnd}
-                    onChange={e => setAdminExportEnd(e.target.value)}
-                  />
-                </label>
-              </div>
-              <div className="export-buttons">
-                <button className="export-btn" onClick={async () => {
-                  const { start, end } = getExportRange()
-                  const filteredMatches = matches.filter(m => {
-                    const d = new Date(m.date)
-                    return (!start || d >= start) && (!end || d <= end)
-                  })
-                  const data = { players, matches: filteredMatches, userLinks, exportedAt: new Date().toISOString() }
-                  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
-                  const url = URL.createObjectURL(blob)
-                  const a = document.createElement('a')
-                  a.href = url
-                  a.download = `lukto-matches-${new Date().toISOString().split('T')[0]}.json`
-                  a.click()
-                  await logActivity('export', { type: 'matches', start: adminExportStart, end: adminExportEnd })
-                  showToast('success', 'Partidos exportados')
-                }}>
-                  Partidos
-                </button>
-                <button className="export-btn" onClick={async () => {
-                  const { start, end } = getExportRange()
-                  const filteredRatings = ratingsList.filter(r => {
-                    const match = matchById.get(r.matchId)
-                    const d = match ? new Date(match.date) : new Date(r.timestamp)
-                    return (!start || d >= start) && (!end || d <= end)
-                  })
-                  const blob = new Blob([JSON.stringify(filteredRatings, null, 2)], { type: 'application/json' })
-                  const url = URL.createObjectURL(blob)
-                  const a = document.createElement('a')
-                  a.href = url
-                  a.download = `lukto-ratings-${new Date().toISOString().split('T')[0]}.json`
-                  a.click()
-                  await logActivity('export', { type: 'ratings', start: adminExportStart, end: adminExportEnd })
-                  showToast('success', 'Ratings exportados')
-                }}>
-                  Ratings
-                </button>
-                <button className="export-btn" onClick={async () => {
-                  const { start, end } = getExportRange()
-                  const filteredPredictions = predictionsList.filter(p => {
-                    const d = p.timestamp ? new Date(p.timestamp) : new Date()
-                    return (!start || d >= start) && (!end || d <= end)
-                  })
-                  const blob = new Blob([JSON.stringify(filteredPredictions, null, 2)], { type: 'application/json' })
-                  const url = URL.createObjectURL(blob)
-                  const a = document.createElement('a')
-                  a.href = url
-                  a.download = `lukto-predictions-${new Date().toISOString().split('T')[0]}.json`
-                  a.click()
-                  await logActivity('export', { type: 'predictions', start: adminExportStart, end: adminExportEnd })
-                  showToast('success', 'Predicciones exportadas')
-                }}>
-                  Predicciones
-                </button>
-              </div>
-            </div>
-
             {/* Logs de actividad */}
             <div className="tool-card wide">
               <div className="tool-header">
@@ -3899,52 +2952,6 @@ function App() {
               </div>
             </div>
 
-            {/* Anuncios */}
-            <div className="tool-card wide">
-              <div className="tool-header">
-                <span className="tool-icon"><AppIcon name="megaphone" size={16} /></span>
-                <h3 className="tool-title">Enviar Anuncio</h3>
-              </div>
-              <p className="tool-desc">Mensaje visible para todos los usuarios</p>
-              <div className="announcement-form">
-                <input
-                  type="text"
-                  placeholder="Escribe tu anuncio..."
-                  id="announcement-input"
-                  maxLength={200}
-                />
-                <button className="send-announcement-btn" onClick={async () => {
-                  const input = document.getElementById('announcement-input')
-                  const message = input.value.trim()
-                  if (!message) return
-                  await addDoc(collection(db, 'announcements'), {
-                    message,
-                    createdAt: new Date().toISOString(),
-                    createdBy: user.email
-                  })
-                  await logActivity('announcement_create', { message })
-                  input.value = ''
-                  showToast('success', 'Anuncio enviado')
-                }}>
-                  Enviar
-                </button>
-              </div>
-              {announcements.length > 0 && (
-                <div className="current-announcements">
-                  <span className="announcements-label">Anuncios activos:</span>
-                  {announcements.slice(0, 3).map(a => (
-                    <div key={a.id} className="announcement-item">
-                      <span>{a.message}</span>
-                      <button className="delete-announcement" onClick={async () => {
-                        await deleteDoc(doc(db, 'announcements', a.id))
-                        await logActivity('announcement_delete', { id: a.id, message: a.message })
-                        showToast('success', 'Anuncio eliminado')
-                      }}>×</button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
           </div>
         </section>
       )}
@@ -4169,13 +3176,10 @@ function App() {
         stats={stats}
         matches={matches}
         ratings={ratings}
-        predictions={predictions}
         userLinks={userLinks}
         positionAnalytics={positionAnalytics}
         getPlayerPhoto={getPlayerPhoto}
         getPlayerName={getPlayerName}
-        calculateXP={calculateXP}
-        getRank={getRank}
       />
 
       {/* Player Add/Edit Modal */}
@@ -4327,273 +3331,9 @@ function App() {
         </div>
       )}
 
-      {showMatchXpModal && matchXpData && (
-        <div className="modal-overlay" onClick={closeMatchXpModal}>
-          <div className="modal xp-reward-modal" onClick={e => e.stopPropagation()}>
-            <div className="modal-header">
-              <h2>XP del Partido</h2>
-              <button className="modal-close" onClick={closeMatchXpModal}>×</button>
-            </div>
-            <p className="modal-subtitle">
-              {formatDate(matchXpData.match.date)} - {matchXpData.match.venue || 'LUKTO'}
-            </p>
-            <div className="xp-reward-summary">
-              <div className="xp-reward-row">
-                <span>Participación</span>
-                <strong>+{matchXpData.breakdown.participation}</strong>
-              </div>
-              <div className="xp-reward-row">
-                <span>Victoria</span>
-                <strong>+{matchXpData.breakdown.win}</strong>
-              </div>
-              <div className="xp-reward-row">
-                <span>
-                  Calificación{matchXpData.breakdown.ratingAvg === null ? ' (sin calificaciones)' : ` (${matchXpData.breakdown.ratingAvg.toFixed(1)})`}
-                </span>
-                <strong>+{matchXpData.breakdown.rating}</strong>
-              </div>
-              <div className="xp-reward-row">
-                <span>MVP</span>
-                <strong>+{matchXpData.breakdown.mvp}</strong>
-              </div>
-              <div className="xp-reward-row">
-                <span>XP base</span>
-                <strong>+{matchXpData.baseXp}</strong>
-              </div>
-              {matchXpData.bonusXp > 0 && (
-                <div className="xp-reward-row bonus">
-                  <span>Bonus x{matchXpData.multiplier}</span>
-                  <strong>+{matchXpData.bonusXp}</strong>
-                </div>
-              )}
-              <div className="xp-reward-total">
-                <span>Total</span>
-                <strong>+{matchXpData.totalXp} XP</strong>
-              </div>
-            </div>
-            <button className="submit-btn" onClick={closeMatchXpModal}>
-              OK
-            </button>
-          </div>
-        </div>
-      )}
-
-
-      {/* Prediction Modal */}
-      {showPredictionModal && predictionMatch && (() => {
-        const probability = calculateTeamProbability(predictionMatch)
-        const favorite = probability.white > probability.black ? 'white' : probability.black > probability.white ? 'black' : 'tie'
-        const poolTotals = getPoolTotalsForMatch(predictionMatch.id)
-        const totalWhite = poolTotals.totalWhite
-        const totalBlack = poolTotals.totalBlack
-        const selectedPool = selectedPrediction === 'white' ? totalWhite + coinBet : selectedPrediction === 'black' ? totalBlack + coinBet : 0
-        const rivalPool = selectedPrediction === 'white' ? totalBlack : selectedPrediction === 'black' ? totalWhite : 0
-        const potentialWin = selectedPrediction ? getPoolPotentialWin(predictionMatch.id, selectedPrediction, coinBet) : 0
-        const allPredictionPlayers = [...(predictionMatch.teamWhite || []), ...(predictionMatch.teamBlack || [])]
-        
-        return (
-          <div className="modal-overlay prediction-modal-overlay" onClick={closePredictionModal}>
-            <div className="modal prediction-modal" onClick={e => e.stopPropagation()}>
-              <div className="modal-header">
-                <h3>Predicción del Partido</h3>
-                <button className="modal-close" onClick={closePredictionModal}>×</button>
-              </div>
-
-              <div className="prediction-modal-scroll">
-                <div className="prediction-match-info">
-                  <span className="prediction-date">
-                    {new Date(predictionMatch.date + 'T12:00:00').toLocaleDateString('es-ES', {
-                      weekday: 'long',
-                      day: 'numeric',
-                      month: 'long'
-                    })}
-                  </span>
-                  <span className="prediction-venue">{predictionMatch.venue}</span>
-                </div>
-
-                {/* Context Card: Probability + Stats + Favorite */}
-                <div className="pm-context-card">
-                  <div className="pm-prob-bar-wrap">
-                    <div className="pm-prob-bar">
-                      <div className="pm-prob-fill white" style={{ width: `${probability.white}%` }}>
-                        <span className="pm-prob-label">Blanco · {probability.white}%</span>
-                      </div>
-                      <div className="pm-prob-fill black" style={{ width: `${probability.black}%` }}>
-                        <span className="pm-prob-label">{probability.black}% · Negro</span>
-                      </div>
-                    </div>
-                    {favorite !== 'tie' && (
-                      <span className={`pm-fav-chip ${favorite}`}>
-                        ★ Favorito: Equipo {favorite === 'white' ? 'Blanco' : 'Negro'}
-                      </span>
-                    )}
-                  </div>
-                  <div className="pm-stats-row">
-                    <div className="pm-stat">
-                      <span className="pm-stat-left">{probability.whiteStats.avgWinRate.toFixed(0)}%</span>
-                      <span className="pm-stat-name">Efectividad</span>
-                      <span className="pm-stat-right">{probability.blackStats.avgWinRate.toFixed(0)}%</span>
-                    </div>
-                    <div className="pm-stat">
-                      <span className="pm-stat-left">{probability.whiteStats.avgRating.toFixed(1)}</span>
-                      <span className="pm-stat-name">Calificación</span>
-                      <span className="pm-stat-right">{probability.blackStats.avgRating.toFixed(1)}</span>
-                    </div>
-                    <div className="pm-stat">
-                      <span className="pm-stat-left">{probability.whiteStats.recentForm.toFixed(0)}%</span>
-                      <span className="pm-stat-name">Forma</span>
-                      <span className="pm-stat-right">{probability.blackStats.recentForm.toFixed(0)}%</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="prediction-divider">
-                  <span>¿Con quién vas?</span>
-                </div>
-
-                <div className="prediction-teams">
-                  <button
-                    className={`prediction-team white ${selectedPrediction === 'white' ? 'selected' : ''}`}
-                    onClick={() => setSelectedPrediction('white')}
-                  >
-                    {selectedPrediction === 'white' && <div className="pt-check">✓</div>}
-                    <div className="pt-pct">{probability.white}%</div>
-                    <div className="pt-name">Equipo Blanco</div>
-                    <div className="pt-players">
-                      {predictionMatch.teamWhite?.map(pid => (
-                        <span key={pid} className="pt-player">{getPlayerName(pid)}</span>
-                      ))}
-                    </div>
-                  </button>
-
-                  <button
-                    className={`prediction-team black ${selectedPrediction === 'black' ? 'selected' : ''}`}
-                    onClick={() => setSelectedPrediction('black')}
-                  >
-                    {selectedPrediction === 'black' && <div className="pt-check">✓</div>}
-                    <div className="pt-pct">{probability.black}%</div>
-                    <div className="pt-name">Equipo Negro</div>
-                    <div className="pt-players">
-                      {predictionMatch.teamBlack?.map(pid => (
-                        <span key={pid} className="pt-player">{getPlayerName(pid)}</span>
-                      ))}
-                    </div>
-                  </button>
-                </div>
-
-                <div className="prediction-advanced-section">
-                  <div className="prediction-advanced-title">
-                    <AppIcon name="target" size={14} />
-                    <span>Predicción avanzada (opcional)</span>
-                  </div>
-                  <div className="prediction-advanced-grid">
-                    <div className="prediction-advanced-item">
-                      <label>MVP probable</label>
-                      <select
-                        value={predictedMvpId}
-                        onChange={e => setPredictedMvpId(e.target.value)}
-                      >
-                        <option value="">Sin MVP</option>
-                        {allPredictionPlayers.map(playerId => (
-                          <option key={`pmvp-${playerId}`} value={playerId}>
-                            {getPlayerName(playerId)}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="prediction-advanced-item">
-                      <label>Marcador estimado</label>
-                      <div className="prediction-score-inputs">
-                        <input
-                          type="number"
-                          min="0"
-                          max="30"
-                          value={predictedScoreWhite}
-                          onChange={e => setPredictedScoreWhite(e.target.value)}
-                          placeholder="Blanco"
-                        />
-                        <span>-</span>
-                        <input
-                          type="number"
-                          min="0"
-                          max="30"
-                          value={predictedScoreBlack}
-                          onChange={e => setPredictedScoreBlack(e.target.value)}
-                          placeholder="Negro"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* LukCoins Betting */}
-                <div className="xp-bet-section">
-                  <div className="xp-bet-header">
-                    <span className="xp-bet-title">Apostar LukCoins</span>
-                    <span className="xp-bet-balance">Tus LukCoins: {userPlayer ? calculateLukCoins(userPlayer) : 0}</span>
-                  </div>
-                  <div className="pool-info">
-                    <div className="pool-row">
-                      <span>Pozo Blanco</span>
-                      <strong>{totalWhite} LC</strong>
-                    </div>
-                    <div className="pool-row">
-                      <span>Pozo Negro</span>
-                      <strong>{totalBlack} LC</strong>
-                    </div>
-                  </div>
-                  <div className="xp-bet-options">
-                    {[5, 10, 25, 50].map(amount => (
-                      <button
-                        key={amount}
-                        className={`xp-bet-btn ${coinBet === amount ? 'selected' : ''}`}
-                        onClick={() => setCoinBet(amount)}
-                        disabled={userPlayer && calculateLukCoins(userPlayer) < amount}
-                      >
-                        {amount} LC
-                      </button>
-                    ))}
-                  </div>
-                  <div className="xp-bet-potential">
-                    {selectedPrediction && (
-                      <span>
-                        Pozo rival: <strong>{rivalPool} LC</strong> ·
-                        Retorno estimado: <strong className="potential-win">
-                          +{potentialWin} LC
-                        </strong> · Total: <strong>{coinBet + potentialWin} LC</strong>
-                      </span>
-                    )}
-                  </div>
-                  {selectedPrediction && (
-                    <div className="pool-hint">
-                      Tu apuesta entra al pozo de tu equipo ({selectedPool} LC).
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="modal-actions">
-                <button className="cancel-btn" onClick={closePredictionModal}>
-                  Cancelar
-                </button>
-                <button 
-                  className="submit-btn"
-                  onClick={submitPrediction}
-                  disabled={!selectedPrediction}
-                >
-                  {selectedPrediction 
-                    ? `Apostar ${coinBet} LC al Equipo ${selectedPrediction === 'white' ? 'Blanco' : 'Negro'}` 
-                    : 'Selecciona un equipo'}
-                </button>
-              </div>
-            </div>
-          </div>
-        )
-      })()}
-
       {/* Bottom Navigation */}
       {/* Floating Action Button - Admin Only */}
-      {isAdmin && activeTab !== 'new' && (
+      {isAdmin && !['new', 'matches'].includes(activeTab) && (
         <FloatingActionButton
           menuItems={[
             { 
@@ -4614,22 +3354,6 @@ function App() {
           ]}
           ariaLabel="Acciones rápidas"
         />
-      )}
-
-      {/* Un botón propio y visible, no un ítem escondido dentro de un menú.
-          Va a la izquierda porque a la derecha está el FAB de acciones rápidas. */}
-      {user && userPlayer && (
-        <button
-          type="button"
-          className="assistant-fab"
-          onClick={() => setStatsAssistantOpen(true)}
-          aria-label="Pregúntale a Lucato sobre las estadísticas"
-        >
-          <span className="assistant-fab-spark">
-            <AppIcon name="spark" size={17} />
-          </span>
-          <span className="assistant-fab-label">Lucato</span>
-        </button>
       )}
 
       <AssistantSheet

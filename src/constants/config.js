@@ -24,26 +24,6 @@ export const RANKING_WEIGHTS = {
   participation: 0.10 // 10% - Activity
 }
 
-// XP System
-export const XP_VALUES = {
-  gamePlay: 10,      // XP per game played
-  gameWin: 15,       // Additional XP for winning
-  mvp: 25,           // XP for being MVP
-  ratingGiven: 2,    // XP for rating others
-  ratingReceived: 1  // XP for receiving ratings
-}
-
-// Rank Thresholds (XP required)
-export const RANK_THRESHOLDS = {
-  bronce: 0,
-  plata: 50,
-  oro: 150,
-  platino: 300,
-  diamante: 500,
-  maestro: 750,
-  leyenda: 1000
-}
-
 // Time Filter Options
 export const TIME_FILTERS = {
   all: 'Todo',

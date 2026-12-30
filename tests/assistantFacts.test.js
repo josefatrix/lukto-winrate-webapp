@@ -557,11 +557,6 @@ test('las calificaciones de jugadores que ya no existen se descartan', () => {
   assert.equal(result.calificaciones.some(c => c.jugador === 'zz'), false)
 })
 
-test('las predicciones llegan si se pasan', () => {
-  const result = facts({ predictions: [{ id: 'pr1', matchId: 'm1', userId: 'u1', pick: 'white' }] })
-  assert.equal(result.predicciones.length, 1)
-})
-
 test('la asistencia del próximo partido llega si se pasa', () => {
   const result = facts({ attendance: { matchId: 'm9', confirmados: ['Villa'], ausentes: ['Bob'] } })
   assert.equal(result.asistenciaProximo.confirmados.length, 1)
@@ -587,8 +582,7 @@ test('el bloque completo de un grupo grande sigue por debajo del tope', () => {
 
 // ── Las formas que la app pasa de verdad ──────────────────────────────────
 
-/* AppContext guarda ratings como { jugador: [filas] } y predictions como
-   { partido: { usuario: fila } }, no como listas. Los fixtures de arriba
+/* AppContext guarda ratings como { jugador: [filas] }, no como lista. Los fixtures de arriba
    usaban listas y por eso nada detectó que el panel reventaba con
    "(m || []) is not iterable". */
 const ratingsComoEnLaApp = {
@@ -599,10 +593,6 @@ const ratingsComoEnLaApp = {
   p2: [{ score: 8, matchId: 'm1', ratedBy: 'p1' }],
 }
 
-const prediccionesComoEnLaApp = {
-  m1: { u1: { id: 'pr1', odedBy: 'u1', matchId: 'm1', pick: 'white' } },
-}
-
 test('acepta ratings con la forma del contexto, no solo listas', () => {
   const result = facts({ ratings: ratingsComoEnLaApp })
   const villa = result.calificaciones.find(c => c.jugador === 'Villa')
@@ -610,23 +600,15 @@ test('acepta ratings con la forma del contexto, no solo listas', () => {
   assert.ok(villa.recibidas.some(r => r.de === 'Werz' && r.nota === 9))
 })
 
-test('acepta predicciones con la forma del contexto', () => {
-  const result = facts({ predictions: prediccionesComoEnLaApp })
-  assert.equal(result.predicciones.length, 1)
-  assert.equal(result.predicciones[0].eligio, 'white')
-})
-
 test('no revienta con las formas vacías que trae el contexto al arrancar', () => {
-  // AppContext arranca con {} en los dos, antes de que cargue Firestore.
-  const result = facts({ ratings: {}, predictions: {} })
+  // AppContext arranca con {}, antes de que cargue Firestore.
+  const result = facts({ ratings: {} })
   assert.deepEqual(result.calificaciones, [])
-  assert.deepEqual(result.predicciones, [])
 })
 
 test('tampoco revienta con valores basura', () => {
   for (const malo of ['texto', 42, true]) {
-    const result = facts({ ratings: malo, predictions: malo })
+    const result = facts({ ratings: malo })
     assert.deepEqual(result.calificaciones, [])
-    assert.deepEqual(result.predicciones, [])
   }
 })

@@ -2,15 +2,9 @@ import { useState, useEffect, useRef } from 'react'
 import { AvatarImage, AppIcon } from './index'
 import { ProfileIcons } from './ProfileIcons'
 import { getRankedPlayers } from '../../utils'
+import { getStreakSummary } from '../../utils/statistics'
 
-function getPredictionBet(pred) {
-  return pred?.lukCoinsBet ?? pred?.xpBet ?? 0
-}
-
-const EARNINGS_PREVIEW = 8
-const PREDICTIONS_PREVIEW = 5
-
-/* «1 partidos» y «1 predicciones» salían en pantalla en cuanto alguien jugaba
+/* «1 partidos» salía en pantalla en cuanto alguien jugaba
    su primer partido, que es justo cuando más mira su perfil. */
 const plural = (n, singular, plural) => `${n} ${n === 1 ? singular : plural}`
 
@@ -22,13 +16,10 @@ export function PlayerProfileModal({
   stats, 
   matches,
   ratings,
-  predictions = {},
   userLinks = {},
   positionAnalytics,
   getPlayerPhoto,
   getPlayerName,
-  calculateXP,
-  getRank,
   // Renders the same content inline as a full tab instead of as an overlay.
   asPage = false,
 }) {
@@ -39,10 +30,6 @@ export function PlayerProfileModal({
 
   // State for share card
   const [showShareCard, setShowShareCard] = useState(false)
-  /* El historial de ganancias trae un renglón por partido jugado. Sin tope,
-     un jugador veterano añade más de mil píxeles al final de la página. */
-  const [showAllEarnings, setShowAllEarnings] = useState(false)
-  const [showAllPredictions, setShowAllPredictions] = useState(false)
   const [isGeneratingImage, setIsGeneratingImage] = useState(false)
   const shareCardRef = useRef(null)
   const profileCardRef = useRef(null)
@@ -73,29 +60,6 @@ export function PlayerProfileModal({
     }
   }, [show, playerId])
 
-  const getPoolTotals = matchId => {
-    const matchPreds = predictions?.[matchId] || {}
-    let totalWhite = 0
-    let totalBlack = 0
-    Object.values(matchPreds).forEach(pred => {
-      const bet = getPredictionBet(pred)
-      if (pred?.prediction === 'white') totalWhite += bet
-      if (pred?.prediction === 'black') totalBlack += bet
-    })
-    return { totalWhite, totalBlack }
-  }
-
-  const getPoolWin = (pred, match) => {
-    if (!match?.winner || match.winner === 'tie') return 0
-    if (pred?.prediction !== match.winner) return 0
-    const { totalWhite, totalBlack } = getPoolTotals(match.id)
-    const bet = getPredictionBet(pred)
-    const totalWinSide = match.winner === 'white' ? totalWhite : totalBlack
-    const totalLoseSide = match.winner === 'white' ? totalBlack : totalWhite
-    if (totalWinSide <= 0 || totalLoseSide <= 0) return 0
-    return Math.round((bet / totalWinSide) * totalLoseSide)
-  }
-
   if (!isVisible) return null
 
   const player = players?.find(p => p.id === playerId)
@@ -125,13 +89,10 @@ export function PlayerProfileModal({
   const rankingPos = rankingIndex >= 0 ? rankingIndex + 1 : null
 
   const playerStats = stats?.find(s => s.id === playerId) || { played: 0, wins: 0, losses: 0, ties: 0, mvps: 0, winRate: 0, rankingScore: '0.0' }
-  const xp = calculateXP ? calculateXP(playerId) : 0
-  const rank = getRank ? getRank(xp) : { name: 'Bronce', color: '#CD7F32', key: 'bronce' }
   const playerRatings = ratings?.[playerId] || []
   const linkedUserId = Object.entries(userLinks || {}).find(([, data]) => data?.playerId === playerId)?.[0]
   const linkedUserData = linkedUserId ? userLinks?.[linkedUserId] : null
   const cosmetics = linkedUserData?.cosmetics || null
-  const lukCoins = typeof linkedUserData?.lukCoins === 'number' ? linkedUserData.lukCoins : null
   const playerPhoto = getPlayerPhoto ? getPlayerPhoto(playerId) : null
   const banner = cosmetics?.banner || null
   const nameStyle = cosmetics?.nameStyle || null
@@ -165,31 +126,19 @@ export function PlayerProfileModal({
     m.teamWhite?.includes(playerId) || m.teamBlack?.includes(playerId)
   ).sort((a, b) => new Date(b.date) - new Date(a.date)) || []
   
-  let bestWinStreak = 0, worstLossStreak = 0, tempWinStreak = 0, tempLossStreak = 0
-  let currentStreak = { type: 'none', count: 0 }
-  let firstResult = true
-  
+  // Same streaks Lucato quotes: a draw ends a run of wins or losses
+  const { current, bestWinStreak } = getStreakSummary(matches || [], playerId)
+  const currentStreak = {
+    type: current.type === 'W' ? 'win' : current.type === 'L' ? 'loss' : 'none',
+    count: current.type === 'W' || current.type === 'L' ? current.count : 0,
+  }
+  let worstLossStreak = 0
+  let lossRun = 0
   for (const m of playerMatches) {
-    const inWhite = m.teamWhite?.includes(playerId)
-    const decided = m.winner === 'white' || m.winner === 'black'
-    if (!decided) continue
-    const won = (inWhite && m.winner === 'white') || (!inWhite && m.winner === 'black')
-    
-    if (won) {
-      tempWinStreak++
-      tempLossStreak = 0
-      if (tempWinStreak > bestWinStreak) bestWinStreak = tempWinStreak
-      // Track current streak (first matches in the sorted list are most recent)
-      if (firstResult) { currentStreak = { type: 'win', count: 1 }; firstResult = false }
-      else if (currentStreak.type === 'win') currentStreak.count++
-    } else {
-      tempLossStreak++
-      tempWinStreak = 0
-      if (tempLossStreak > worstLossStreak) worstLossStreak = tempLossStreak
-      // Track current streak
-      if (firstResult) { currentStreak = { type: 'loss', count: 1 }; firstResult = false }
-      else if (currentStreak.type === 'loss') currentStreak.count++
-    }
+    if (!m.winner) continue
+    const lost = m.winner === (m.teamWhite?.includes(playerId) ? 'black' : 'white')
+    lossRun = lost ? lossRun + 1 : 0
+    worstLossStreak = Math.max(worstLossStreak, lossRun)
   }
 
   // Rating stats
@@ -232,11 +181,6 @@ export function PlayerProfileModal({
   if (playerStats.played >= 20) badges.push({ icon: 'badge', name: 'Capitán', color: '#4f46e5', desc: 'Jugar 20 o más partidos' })
   if (playerStats.played >= 50) badges.push({ icon: 'castle', name: 'Pilar', color: '#2563eb', desc: 'Jugar 50+ partidos - pilar del equipo' })
   
-  // XP badges
-  if (xp >= 500) badges.push({ icon: 'gem', name: 'Ascendido', color: '#0ea5e9', desc: 'Alcanzar 500 puntos de XP' })
-  if (xp >= 1000) badges.push({ icon: 'crystal', name: 'Maestro', color: '#06b6d4', desc: 'Alcanzar 1000 puntos de XP' })
-  if (xp >= 2000) badges.push({ icon: 'infinity', name: 'Inmortal', color: '#14b8a6', desc: 'Alcanzar 2000 puntos de XP' })
-  
   // Special badges
   if (playerStats.wins >= 10) badges.push({ icon: 'check', name: '10 Victorias', color: '#22c55e', desc: 'Acumular 10 victorias totales' })
   if (playerStats.wins >= 25) badges.push({ icon: 'checkDouble', name: '25 Victorias', color: '#16a34a', desc: 'Acumular 25 victorias - ¡Impresionante!' })
@@ -272,15 +216,6 @@ export function PlayerProfileModal({
     badges.push({ icon: 'fire', name: 'Killer', color: '#f97316', desc: '2+ MVPs jugando de Delantero' })
   }
   
-  // XP Progress calculation
-  const RANK_THRESHOLDS = [0, 100, 250, 500, 850, 1300, 1900, 2600]
-  const currentRankIndex = RANK_THRESHOLDS.findIndex((t, i) => xp < (RANK_THRESHOLDS[i + 1] || Infinity))
-  const currentThreshold = RANK_THRESHOLDS[currentRankIndex] || 0
-  const nextThreshold = RANK_THRESHOLDS[currentRankIndex + 1] || RANK_THRESHOLDS[RANK_THRESHOLDS.length - 1]
-  const xpInCurrentRank = xp - currentThreshold
-  const xpNeededForNext = nextThreshold - currentThreshold
-  const xpProgress = Math.min(100, (xpInCurrentRank / xpNeededForNext) * 100)
-
   // Share function - now shows a shareable card
   const shareProfile = () => {
     setShowShareCard(true)
@@ -357,10 +292,7 @@ export function PlayerProfileModal({
         {/* Premier League / Scouting Hero Header */}
         <div
           className={`profile-hero-v2 ${banner ? `banner-${banner}` : ''}`}
-          style={{
-            '--rank-color': rank.color,
-            ...(playerPhoto ? { '--ph-photo': `url(${playerPhoto})` } : {}),
-          }}
+          style={playerPhoto ? { '--ph-photo': `url(${playerPhoto})` } : undefined}
         >
           {playerPhoto && <div className="ph-backdrop-blur" aria-hidden="true" />}
           {bannerText && <div className="profile-banner-text">{bannerText}</div>}
@@ -395,29 +327,6 @@ export function PlayerProfileModal({
             <span className="ph-meta-pill role">
               {primaryRole}
             </span>
-            {lukCoins !== null && (
-              <span className="ph-meta-pill coins">
-                {lukCoins} LC
-              </span>
-            )}
-          </div>
-          
-          {/* Rank & XP Progress */}
-          <div className="ph-rank-section">
-            <div className="ph-rank" style={{ '--rank-color': rank.color }}>
-              <span className="ph-rank-name">{rank.name}</span>
-              <span className="ph-xp">{xp} XP</span>
-            </div>
-            <div className="ph-progress-bar">
-              <div className="ph-progress-fill" style={{ width: `${xpProgress}%`, background: rank.color }}></div>
-            </div>
-            <div className="ph-progress-labels">
-              <span>{currentThreshold} XP</span>
-              <span>
-                {nextThreshold > xp ? `Faltan ${nextThreshold - xp} XP` : 'Rango Máximo'}
-              </span>
-              <span>{nextThreshold} XP</span>
-            </div>
           </div>
         </div>
 
@@ -608,7 +517,7 @@ export function PlayerProfileModal({
                 }
               </span>
               <div className="csb-content">
-                <span className="csb-count">{currentStreak.count} {currentStreak.type === 'win' ? 'victorias' : 'derrotas'}</span>
+                <span className="csb-count">{currentStreak.count} {currentStreak.type === 'win' ? 'victoria' : 'derrota'}{currentStreak.count === 1 ? '' : 's'}</span>
                 <span className="csb-label">Racha actual</span>
               </div>
               {currentStreak.count >= 3 && currentStreak.type === 'win' && (
@@ -821,132 +730,6 @@ export function PlayerProfileModal({
           )
         })()}
 
-        {/* Predictions History */}
-        {(() => {
-          // Find user ID for this player
-          const userId = userLinks 
-            ? Object.entries(userLinks).find(([, linkData]) => linkData?.playerId === playerId)?.[0]
-            : null
-          
-          if (!userId) return null
-          
-          // Get all predictions for this user
-          const userPredictions = Object.entries(predictions)
-            .map(([matchId, matchPreds]) => {
-              const pred = matchPreds?.[userId]
-              if (!pred) return null
-              const match = matches.find(m => m.id === (pred.matchId || matchId))
-              return { ...pred, matchId: pred.matchId || matchId, match }
-            })
-            .filter(Boolean)
-            .filter(p => p.match)
-            .sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0))
-          
-          if (userPredictions.length === 0) return null
-          
-          // Calculate stats
-          const resolved = userPredictions.filter(p => p.match?.winner && p.match.winner !== 'tie')
-          const voided = userPredictions.filter(p => p.match?.winner === 'tie')
-          const correct = resolved.filter(p => p.prediction === p.match.winner)
-          const accuracy = resolved.length > 0 ? Math.round((correct.length / resolved.length) * 100) : 0
-          const totalCoinsWon = correct.reduce((sum, p) => sum + getPoolWin(p, p.match), 0)
-          const totalCoinsLost = resolved.filter(p => p.prediction !== p.match.winner)
-            .reduce((sum, p) => sum + getPredictionBet(p), 0)
-          
-          return (
-            <div className="profile-section-v2">
-              <h4 className="ps-title">Historial de Predicciones</h4>
-              
-              {/* Summary Stats */}
-              <div className="predictions-summary">
-                <div className="pred-stat">
-                  <span className="pred-stat-value">{resolved.length}</span>
-                  <span className="pred-stat-label">{resolved.length === 1 ? 'Predicción' : 'Predicciones'}</span>
-                </div>
-                {voided.length > 0 && (
-                  <div className="pred-stat">
-                    <span className="pred-stat-value">{voided.length}</span>
-                    <span className="pred-stat-label">{voided.length === 1 ? 'Empate' : 'Empates'}</span>
-                  </div>
-                )}
-                <div className="pred-stat">
-                  <span className="pred-stat-value good">{correct.length}</span>
-                  <span className="pred-stat-label">{correct.length === 1 ? 'Acertada' : 'Acertadas'}</span>
-                </div>
-                <div className="pred-stat">
-                  <span className={`pred-stat-value ${accuracy >= 50 ? 'good' : 'bad'}`}>{accuracy}%</span>
-                  <span className="pred-stat-label">Precisión</span>
-                </div>
-                <div className="pred-stat">
-                  <span className={`pred-stat-value ${totalCoinsWon - totalCoinsLost >= 0 ? 'good' : 'bad'}`}>
-                    {totalCoinsWon - totalCoinsLost >= 0 ? '+' : ''}{totalCoinsWon - totalCoinsLost}
-                  </span>
-                  <span className="pred-stat-label">LukCoins Netos</span>
-                </div>
-              </div>
-              
-              {/* Predictions List */}
-              <div className="predictions-list">
-                {(showAllPredictions ? userPredictions : userPredictions.slice(0, PREDICTIONS_PREVIEW)).map((pred, idx) => {
-                  const isVoid = pred.match?.winner === 'tie'
-                  const isResolved = !!pred.match?.winner && !isVoid
-                  const isCorrect = isResolved && pred.prediction === pred.match.winner
-                  const predictedTeam = pred.prediction === 'white' ? 'Blanco' : 'Negro'
-                  const bet = getPredictionBet(pred)
-                  const win = getPoolWin(pred, pred.match)
-                  
-                  return (
-                    <div key={idx} className={`prediction-item ${isResolved ? (isCorrect ? 'correct' : 'wrong') : isVoid ? 'void' : 'pending'}`}>
-                      <div className="pred-match-info">
-                        <span className="pred-date">
-                          {new Date(pred.match.date + 'T12:00:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'short' })}
-                        </span>
-                        <span className="pred-teams">
-                          {pred.match.teamWhite?.slice(0, 2).map(id => getPlayerName(id)?.split(' ')[0]).join(', ')} vs {pred.match.teamBlack?.slice(0, 2).map(id => getPlayerName(id)?.split(' ')[0]).join(', ')}
-                        </span>
-                      </div>
-                      <div className="pred-result">
-                        <span className="pred-choice">Eq. {predictedTeam}</span>
-                        <span className="pred-xp">
-                          {isVoid
-                            ? '0'
-                            : isResolved 
-                              ? (isCorrect ? `+${win}` : `-${bet}`)
-                              : `${bet}`
-                          } LC
-                        </span>
-                        <span className="pred-status">
-                          {isVoid
-                            ? <svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#94a3b8"/><path d="M4 8h8" stroke="white" strokeWidth="2" strokeLinecap="round"/></svg>
-                            : isResolved 
-                              ? (isCorrect 
-                                ? <svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#22c55e"/><path d="M5 8l2 2 4-4" stroke="white" strokeWidth="2" fill="none" strokeLinecap="round" strokeLinejoin="round"/></svg>
-                                : <svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#ef4444"/><path d="M5.5 5.5l5 5m0-5l-5 5" stroke="white" strokeWidth="2" strokeLinecap="round"/></svg>
-                              )
-                              : <svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#f59e0b"/><circle cx="8" cy="8" r="2" fill="white"/></svg>
-                          }
-                        </span>
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-              
-              {userPredictions.length > PREDICTIONS_PREVIEW && (
-                <button
-                  type="button"
-                  className="ehl-more"
-                  onClick={() => setShowAllPredictions(current => !current)}
-                >
-                  {showAllPredictions
-                    ? 'Ver menos'
-                    : `Ver las ${userPredictions.length - PREDICTIONS_PREVIEW} predicciones restantes`}
-                </button>
-              )}
-            </div>
-          )
-        })()}
-
         {/* Period Summary (Week/Month) */}
         {(() => {
           const now = new Date()
@@ -1053,178 +836,6 @@ export function PlayerProfileModal({
           )
         })()}
 
-        {/* Earnings History */}
-        {playerMatches.length > 0 && (() => {
-          const COIN_REWARDS = { played: 5, win: 8, mvp: 12 }
-
-          const linkedUserId2 = userLinks
-            ? Object.entries(userLinks).find(([, d]) => d?.playerId === playerId)?.[0]
-            : null
-
-          const matchXpBreakdown = (match) => {
-            const br = { participation: 10, win: 0, rating: 0, mvp: 0, ratingAvg: null, isMvp: false, won: false }
-            if (!match?.id) return { ...br, total: 10 }
-            const inW = match.teamWhite?.includes(playerId)
-            const won = match.winner
-              ? (inW && match.winner === 'white') || (!inW && match.winner === 'black')
-              : false
-            br.won = won
-            br.win = won ? 25 : 0
-
-            const pRatings = (ratings?.[playerId] || []).filter(r => r.matchId === match.id)
-            if (pRatings.length > 0) {
-              const avg = pRatings.reduce((s, r) => s + r.score, 0) / pRatings.length
-              br.ratingAvg = avg
-              br.rating = Math.round(avg * 5)
-            }
-
-            const allPlayers = [...(match.teamWhite || []), ...(match.teamBlack || [])]
-            let mvpId = null, mvpBest = -1
-            allPlayers.forEach(pid => {
-              const pr = (ratings?.[pid] || []).filter(r => r.matchId === match.id)
-              if (pr.length > 0) {
-                const avg = pr.reduce((s, r) => s + r.score, 0) / pr.length
-                if (avg > mvpBest) { mvpBest = avg; mvpId = pid }
-              }
-            })
-            br.isMvp = mvpId === playerId
-            br.mvp = br.isMvp ? 50 : 0
-            br.total = br.participation + br.win + br.rating + br.mvp
-            return br
-          }
-
-          const history = playerMatches.map(match => {
-            const inWhite = match.teamWhite?.includes(playerId)
-            const decided = match.winner === 'white' || match.winner === 'black'
-            const tied = match.winner === 'tie'
-            const won = decided && ((inWhite && match.winner === 'white') || (!inWhite && match.winner === 'black'))
-            const result = !match.winner ? 'pending' : tied ? 'tie' : won ? 'win' : 'loss'
-
-            const xp = matchXpBreakdown(match)
-
-            let matchLC = COIN_REWARDS.played
-            if (won) matchLC += COIN_REWARDS.win
-            if (xp.isMvp) matchLC += COIN_REWARDS.mvp
-
-            let predInfo = null
-            if (linkedUserId2) {
-              const pred = predictions?.[match.id]?.[linkedUserId2]
-              if (pred) {
-                const bet = getPredictionBet(pred)
-                let lcDelta = 0, predStatus = 'pending'
-                if (tied) {
-                  predStatus = 'void'
-                } else if (match.winner) {
-                  if (pred.prediction === match.winner) {
-                    const poolWin = getPoolWin(pred, match)
-                    lcDelta = poolWin
-                    predStatus = 'correct'
-                  } else {
-                    lcDelta = -bet
-                    predStatus = 'wrong'
-                  }
-                }
-                predInfo = { bet, lcDelta, predStatus, prediction: pred.prediction }
-              }
-            }
-
-            return { match, result, xp, matchLC, predInfo }
-          })
-
-          const resolvedHistory = history.filter(h => h.result !== 'pending')
-          const totalHistXP = resolvedHistory.reduce((s, h) => s + h.xp.total, 0)
-          const totalHistLC = resolvedHistory.reduce((s, h) => s + h.matchLC, 0)
-
-          return (
-            <div className="profile-section-v2">
-              <h4 className="ps-title">Ganancias por Partido</h4>
-
-              {/* How to earn card */}
-              <div className="earn-rules-card">
-                <div className="erc-col">
-                  <span className="erc-header">XP</span>
-                  <span className="erc-row"><span className="erc-val">+10</span> Participar</span>
-                  <span className="erc-row"><span className="erc-val">+25</span> Victoria</span>
-                  <span className="erc-row"><span className="erc-val">+50</span> MVP</span>
-                  <span className="erc-row"><span className="erc-val">+N</span> Calificación × 5</span>
-                </div>
-                <div className="erc-divider" />
-                <div className="erc-col">
-                  <span className="erc-header">LukCoins</span>
-                  <span className="erc-row"><span className="erc-val lc">+5</span> Participar</span>
-                  <span className="erc-row"><span className="erc-val lc">+8</span> Victoria</span>
-                  <span className="erc-row"><span className="erc-val lc">+12</span> MVP</span>
-                  <span className="erc-row"><span className="erc-val lc">+4</span> Calificar</span>
-                </div>
-              </div>
-
-              {/* Totals */}
-              <div className="earn-totals-row">
-                <div className="etr-item">
-                  <span className="etr-num">{totalHistXP}</span>
-                  <span className="etr-unit">XP</span>
-                  <span className="etr-label">en partidos</span>
-                </div>
-                <div className="etr-item lc">
-                  <span className="etr-num">{totalHistLC}</span>
-                  <span className="etr-unit">LC</span>
-                  <span className="etr-label">en partidos</span>
-                </div>
-              </div>
-
-              {/* Per-match list */}
-              <div className="earn-history-list">
-                {(showAllEarnings ? history : history.slice(0, EARNINGS_PREVIEW)).map(({ match, result, xp, matchLC, predInfo }, idx) => (
-                  <div key={idx} className={`ehl-row ${result}`}>
-                    <div className="ehl-left">
-                      <span className={`ehl-dot ${result}`} />
-                      <div className="ehl-info">
-                        <span className="ehl-date">
-                          {new Date(match.date + 'T12:00:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'short' })}
-                        </span>
-                        <div className="ehl-tags">
-                          {xp.isMvp && <span className="ehl-tag gold">★ MVP</span>}
-                          {xp.ratingAvg != null && <span className="ehl-tag neutral">⭐ {xp.ratingAvg.toFixed(1)}</span>}
-                          {predInfo && predInfo.predStatus === 'correct' && <span className="ehl-tag green">Pred ✓</span>}
-                          {predInfo && predInfo.predStatus === 'wrong' && <span className="ehl-tag red">Pred ✗</span>}
-                          {predInfo && predInfo.predStatus === 'void' && <span className="ehl-tag gray">Pred ~</span>}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="ehl-right">
-                      {result !== 'pending' ? (
-                        <>
-                          <span className="ehl-xp">+{xp.total} XP</span>
-                          <span className="ehl-lc">+{matchLC} LC</span>
-                          {predInfo && predInfo.predStatus !== 'pending' && predInfo.predStatus !== 'void' && (
-                            <span className={`ehl-pred ${predInfo.predStatus}`}>
-                              {predInfo.lcDelta >= 0 ? '+' : ''}{predInfo.lcDelta} LC
-                            </span>
-                          )}
-                        </>
-                      ) : (
-                        <span className="ehl-pending">Pendiente</span>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              {history.length > EARNINGS_PREVIEW && (
-                <button
-                  type="button"
-                  className="ehl-more"
-                  onClick={() => setShowAllEarnings(current => !current)}
-                >
-                  {showAllEarnings
-                    ? 'Ver menos'
-                    : `Ver los ${history.length - EARNINGS_PREVIEW} partidos restantes`}
-                </button>
-              )}
-            </div>
-          )
-        })()}
-
         {!asPage && (
           <div className="profile-footer-actions">
             <button className="cancel-btn" onClick={onClose}>Cerrar perfil</button>
@@ -1243,7 +854,7 @@ export function PlayerProfileModal({
                 </div>
                 
                 <div className="sc-player">
-                  <div className="sc-avatar" style={{ borderColor: rank.color }}>
+                  <div className="sc-avatar">
                     <AvatarImage
                       src={playerPhoto}
                       name={player.name}
@@ -1252,9 +863,7 @@ export function PlayerProfileModal({
                     />
                   </div>
                   <h2 className="sc-name">{player.name}</h2>
-                  <div className="sc-rank" style={{ color: rank.color }}>
-                    {rankingPos ? `#${rankingPos} · ` : ''}{rank.name} · {xp} XP
-                  </div>
+                  {rankingPos && <div className="sc-rank">#{rankingPos} en el ranking</div>}
                 </div>
 
                 <div className="sc-stats">

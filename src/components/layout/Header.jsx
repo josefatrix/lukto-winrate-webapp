@@ -34,6 +34,13 @@ const SearchIcon = () => (
   </svg>
 )
 
+const SparkIcon = () => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" width="15" height="15">
+    <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
+    <path d="M19 3v3M20.5 4.5h-3" />
+  </svg>
+)
+
 const GoogleIcon = () => (
   <svg viewBox="0 0 24 24" width="16" height="16">
     <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
@@ -48,10 +55,8 @@ export const Header = ({
   onAdminLogout,
   onOpenSearch = () => {},
   onShowProfile = () => {},
-  lukCoins = 0,
-  userXP = 0,
-  lcBreakdown = null,
-  xpBreakdown = null,
+  canUseAssistant = false,
+  onOpenAssistant = () => {},
 }) => {
   const {
     user,
@@ -68,11 +73,7 @@ export const Header = ({
   } = useApp()
 
   const [showUserMenu, setShowUserMenu] = useState(false)
-  const [showLCPanel, setShowLCPanel] = useState(false)
-  const [showXPPanel, setShowXPPanel] = useState(false)
   const menuRef = useRef(null)
-  const lcPanelRef = useRef(null)
-  const xpPanelRef = useRef(null)
 
   useEffect(() => {
     if (!showUserMenu) return
@@ -83,17 +84,6 @@ export const Header = ({
     document.addEventListener('touchstart', handler)
     return () => { document.removeEventListener('mousedown', handler); document.removeEventListener('touchstart', handler) }
   }, [showUserMenu])
-
-  useEffect(() => {
-    if (!showLCPanel && !showXPPanel) return
-    const handler = (e) => {
-      if (lcPanelRef.current && !lcPanelRef.current.contains(e.target)) setShowLCPanel(false)
-      if (xpPanelRef.current && !xpPanelRef.current.contains(e.target)) setShowXPPanel(false)
-    }
-    document.addEventListener('mousedown', handler)
-    document.addEventListener('touchstart', handler)
-    return () => { document.removeEventListener('mousedown', handler); document.removeEventListener('touchstart', handler) }
-  }, [showLCPanel, showXPPanel])
 
   const handleAdminClick = () => {
     if (!user) {
@@ -120,11 +110,24 @@ export const Header = ({
       {/* Top Bar */}
       <div className="header-bar">
         <div className="header-brand">
-          <img src="/lukto-icon.png" alt="" className="brand-logo" />
+          <img src="/brand/lukto-titanium-192.png" alt="" className="brand-logo" />
           <span className="brand-name">LUKTO</span>
         </div>
         
         <div className="header-actions">
+          {canUseAssistant && (
+            <button
+              type="button"
+              className="header-ai-btn"
+              onClick={onOpenAssistant}
+              aria-label="Pregúntale a Lucato sobre las estadísticas"
+              title="Lucato IA"
+            >
+              <SparkIcon />
+              <span>Lucato IA</span>
+            </button>
+          )}
+
           <button
             className="header-btn header-search-btn"
             onClick={onOpenSearch}
@@ -201,139 +204,11 @@ export const Header = ({
             Hola, <strong>{user.displayName?.split(' ')[0]}</strong>
             {userPlayer && <span className="welcome-player"> • {getPlayerName(userPlayer)}</span>}
           </span>
-          <div className="header-meta">
-            {/* XP pill */}
-            <div className="header-pill-wrap" ref={xpPanelRef}>
-              <button
-                className="header-xp-pill"
-                onClick={() => { setShowXPPanel(p => !p); setShowLCPanel(false) }}
-                title="Ver desglose de XP"
-              >
-                {userXP} XP
-              </button>
-              {showXPPanel && xpBreakdown && (
-                <div className="header-breakdown-panel xp-panel">
-                  <div className="hbp-title">Experiencia (XP)</div>
-                  <div className="hbp-rows">
-                    <div className="hbp-row">
-                      <span className="hbp-label">Participar</span>
-                      <span className="hbp-detail">{xpBreakdown.played} × 10</span>
-                      <span className="hbp-val">+{xpBreakdown.participationXP}</span>
-                    </div>
-                    <div className="hbp-row">
-                      <span className="hbp-label">Victorias</span>
-                      <span className="hbp-detail">{xpBreakdown.wins} × 25</span>
-                      <span className="hbp-val">+{xpBreakdown.winXP}</span>
-                    </div>
-                    <div className="hbp-row">
-                      <span className="hbp-label">MVPs</span>
-                      <span className="hbp-detail">{xpBreakdown.mvps} × 50</span>
-                      <span className="hbp-val">+{xpBreakdown.mvpXP}</span>
-                    </div>
-                    {xpBreakdown.ratingXP > 0 && (
-                      <div className="hbp-row">
-                      <span className="hbp-label">Calificación</span>
-                      <span className="hbp-detail">prom. × 5</span>
-                        <span className="hbp-val">+{xpBreakdown.ratingXP}</span>
-                      </div>
-                    )}
-                    {xpBreakdown.boostXP > 0 && (
-                      <div className="hbp-row">
-                      <span className="hbp-label">Bono XP</span>
-                        <span className="hbp-detail">×{((xpBreakdown.boostXP / (xpBreakdown.total - xpBreakdown.boostXP)) + 1).toFixed(1)}</span>
-                        <span className="hbp-val">+{xpBreakdown.boostXP}</span>
-                      </div>
-                    )}
-                  </div>
-                  <div className="hbp-total">
-                    <span>Total</span>
-                    <span className="hbp-total-val xp">{xpBreakdown.total} XP</span>
-                  </div>
-                </div>
-              )}
+          {isAdmin && (
+            <div className="header-meta">
+              <span className="admin-badge">Admin</span>
             </div>
-
-            {/* LC pill */}
-            <div className="header-pill-wrap" ref={lcPanelRef}>
-              <button
-                className="lukcoins-pill"
-                onClick={() => { setShowLCPanel(p => !p); setShowXPPanel(false) }}
-                title="Ver desglose de LukCoins"
-              >
-                LC {lukCoins}
-              </button>
-              {showLCPanel && lcBreakdown && (
-                <div className="header-breakdown-panel lc-panel">
-                  <div className="hbp-title">LukCoins</div>
-                  <div className="hbp-rows">
-                    <div className="hbp-row">
-                      <span className="hbp-label">Participar</span>
-                      <span className="hbp-detail">{lcBreakdown.played} × 5</span>
-                      <span className="hbp-val lc">+{lcBreakdown.playedLC}</span>
-                    </div>
-                    <div className="hbp-row">
-                      <span className="hbp-label">Victorias</span>
-                      <span className="hbp-detail">{lcBreakdown.wins} × 8</span>
-                      <span className="hbp-val lc">+{lcBreakdown.winLC}</span>
-                    </div>
-                    <div className="hbp-row">
-                      <span className="hbp-label">MVPs</span>
-                      <span className="hbp-detail">{lcBreakdown.mvps} × 12</span>
-                      <span className="hbp-val lc">+{lcBreakdown.mvpLC}</span>
-                    </div>
-                    {lcBreakdown.ratedCount > 0 && (
-                      <div className="hbp-row">
-                        <span className="hbp-label">Calificar</span>
-                        <span className="hbp-detail">{lcBreakdown.ratedCount} × 4</span>
-                        <span className="hbp-val lc">+{lcBreakdown.ratedLC}</span>
-                      </div>
-                    )}
-                    {lcBreakdown.predWon > 0 && (
-                      <div className="hbp-row">
-                        <span className="hbp-label">Predicciones</span>
-                        <span className="hbp-detail">ganadas</span>
-                        <span className="hbp-val lc">+{lcBreakdown.predWon}</span>
-                      </div>
-                    )}
-                    {lcBreakdown.predLost > 0 && (
-                      <div className="hbp-row">
-                        <span className="hbp-label">Predicciones</span>
-                        <span className="hbp-detail">perdidas</span>
-                        <span className="hbp-val neg">-{lcBreakdown.predLost}</span>
-                      </div>
-                    )}
-                    {lcBreakdown.predPending > 0 && (
-                      <div className="hbp-row">
-                        <span className="hbp-label">En espera</span>
-                        <span className="hbp-detail">apostado</span>
-                        <span className="hbp-val neg">-{lcBreakdown.predPending}</span>
-                      </div>
-                    )}
-                    {lcBreakdown.spent > 0 && (
-                      <div className="hbp-row">
-                        <span className="hbp-label">Gastado</span>
-                        <span className="hbp-detail">tienda</span>
-                        <span className="hbp-val neg">-{lcBreakdown.spent}</span>
-                      </div>
-                    )}
-                    {lcBreakdown.adjustment !== 0 && (
-                      <div className="hbp-row">
-                        <span className="hbp-label">Ajuste admin</span>
-                        <span className="hbp-detail">manual</span>
-                        <span className={`hbp-val ${lcBreakdown.adjustment > 0 ? 'lc' : 'neg'}`}>{lcBreakdown.adjustment > 0 ? '+' : ''}{lcBreakdown.adjustment}</span>
-                      </div>
-                    )}
-                  </div>
-                  <div className="hbp-total">
-                    <span>Disponible</span>
-                    <span className="hbp-total-val lc">{lukCoins} LC</span>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {isAdmin && <span className="admin-badge">Admin</span>}
-          </div>
+          )}
         </div>
       )}
     </header>

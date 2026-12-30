@@ -16,10 +16,15 @@ import {
 } from '../utils/matchConstants'
 import { computeDraftLinks } from '../utils/matchHistory.js'
 import {
+  suggestNextSchedule,
+  latestRoster,
+  fillVacancies,
+  isSameSplit,
+} from '../utils/matchPrefill.js'
+import {
   BEST_OF_N_ITERATIONS,
   scorePlayer,
   rolePenaltyFor,
-  buildGreedyTeams as greedyTeams,
   evaluateSplit as scoreSplit,
   pickBestSplit,
 } from '../utils/teamBalancer.js'
@@ -48,9 +53,6 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
   const [selectedPlayers, setSelectedPlayers] = useState([])
   const [scoreWhite, setScoreWhite] = useState('')
   const [scoreBlack, setScoreBlack] = useState('')
-  const [preserveCaptains, setPreserveCaptains] = useState(false)
-  const [lockedWhiteCaptain, setLockedWhiteCaptain] = useState('')
-  const [lockedBlackCaptain, setLockedBlackCaptain] = useState('')
   const [teamWhite, setTeamWhite] = useState([])
   const [teamBlack, setTeamBlack] = useState([])
   const [matchPositions, setMatchPositions] = useState({})
@@ -80,6 +82,8 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
 
   // Forward reference: applyPreset is defined above pushUndo but needs to snapshot too
   const pushUndoRef = useRef(null)
+  // Same trick for the balancer: completing the roster arms the teams
+  const armTeamsRef = useRef(null)
 
   // ── Preset / convocatoria management ──
   const PRESETS_KEY = 'lukto_match_presets'
@@ -159,7 +163,9 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
       // sense if they're playing today.
       const hasRoom = selectedPlayers.length < requiredPlayers
       if (hasRoom) {
-        setSelectedPlayers(prev => (prev.includes(playerId) ? prev : [...prev, playerId]))
+        const nextPool = [...selectedPlayers, playerId]
+        setSelectedPlayers(nextPool)
+        if (nextPool.length === requiredPlayers) armTeamsRef.current?.(nextPool)
       }
       showToast('success', hasRoom
         ? `"${name}" creado y añadido a la convocatoria`
@@ -180,51 +186,23 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
     showToast('success', `Convocatoria "${name}" eliminada`)
   }, [loadPresets, showToast])
 
-  /* Next matchday, inferred from the weekday + kickoff time you actually use.
-     Saves the one field that otherwise blocks saving from second zero. */
-  const suggestedSchedule = useMemo(() => {
-    const recent = (matches || [])
-      .filter(m => m.date)
-      .sort((a, b) => String(b.date).localeCompare(String(a.date)))
-      .slice(0, 12)
-    if (!recent.length) return null
-
-    const weekdayCount = {}
-    const timeCount = {}
-    recent.forEach(m => {
-      const d = new Date(`${m.date}T12:00:00`)
-      if (!Number.isNaN(d.getTime())) weekdayCount[d.getDay()] = (weekdayCount[d.getDay()] || 0) + 1
-      if (m.time) timeCount[m.time] = (timeCount[m.time] || 0) + 1
-    })
-
-    const topBy = (obj) => Object.entries(obj).sort((a, b) => b[1] - a[1])[0]
-    const topWeekday = topBy(weekdayCount)
-    if (!topWeekday) return null
-
-    const target = Number(topWeekday[0])
-    const today = new Date()
-    today.setHours(12, 0, 0, 0)
-    const next = new Date(today)
-    next.setDate(today.getDate() + ((target - today.getDay() + 7) % 7))
-
-    const pad = n => String(n).padStart(2, '0')
-    return {
-      date: `${next.getFullYear()}-${pad(next.getMonth() + 1)}-${pad(next.getDate())}`,
-      time: topBy(timeCount)?.[0] || '',
-    }
-  }, [matches])
+  /* Next free matchday, on the weekday and at the time the group always uses. */
+  const suggestedSchedule = useMemo(() => suggestNextSchedule(matches), [matches])
 
   /* The roster of the most recent match — the fastest possible convocatoria
      for a group that plays with the same people every week. */
   const lastConvocatoria = useMemo(() => {
-    const last = (matches || [])
-      .filter(m => (m.teamWhite?.length || 0) + (m.teamBlack?.length || 0) > 0)
-      .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))[0]
+    const last = latestRoster(matches)
     if (!last) return null
     const validIds = new Set((players || []).map(p => p.id))
     const playerIds = [...(last.teamWhite || []), ...(last.teamBlack || [])].filter(id => validIds.has(id))
     if (!playerIds.length) return null
-    return { name: 'Última convocatoria', playerIds, format: last.matchFormat || DEFAULT_MATCH_FORMAT }
+    return {
+      name: 'Última convocatoria',
+      playerIds,
+      format: last.matchFormat || getFormatForTeamSize(Math.max(last.teamWhite?.length || 0, last.teamBlack?.length || 0)),
+      venue: last.venue || '',
+    }
   }, [matches, players])
 
   // ── Most frequent position for a player (auto-default) ──
@@ -283,8 +261,6 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
 
     setMatchFormat(nextFormat)
     setSelectedPlayers(next)
-    setLockedWhiteCaptain(c => (allowed.has(c) ? c : ''))
-    setLockedBlackCaptain(c => (allowed.has(c) ? c : ''))
     setTeamWhite(c => c.filter(id => allowed.has(id)).slice(0, nextTeamSize))
     setTeamBlack(c => c.filter(id => allowed.has(id)).slice(0, nextTeamSize))
     setMatchPositions(prev => {
@@ -315,7 +291,9 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
       showToast('error', `Solo puedes elegir ${requiredPlayers} jugadores para ${teamSize} vs ${teamSize}`)
       return
     }
-    setSelectedPlayers([...selectedPlayers, playerId])
+    const nextPool = [...selectedPlayers, playerId]
+    setSelectedPlayers(nextPool)
+    if (nextPool.length === requiredPlayers) armTeamsRef.current?.(nextPool)
   }, [selectedPlayers, requiredPlayers, teamSize, showToast])
 
   // ── Team toggle ──
@@ -347,13 +325,34 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
     }
   }, [selectedPlayers, teamWhite, teamBlack, teamSize, showToast, autoAssignPosition])
 
+  /* Send a player to the other side. If that side is full, the one closest in
+     level comes back in exchange, so the teams never end up uneven. */
+  const movePlayer = useCallback((playerId, fromTeam) => {
+    const from = fromTeam === 'white' ? teamWhite : teamBlack
+    const to = fromTeam === 'white' ? teamBlack : teamWhite
+    if (!from.includes(playerId)) return
+    let nextFrom = from.filter(id => id !== playerId)
+    let nextTo = [...to, playerId]
+    if (to.length >= teamSize) {
+      const level = id => scorePlayer(statsById[id])
+      const partner = [...to].sort(
+        (a, b) => Math.abs(level(a) - level(playerId)) - Math.abs(level(b) - level(playerId))
+      )[0]
+      nextFrom = from.map(id => (id === playerId ? partner : id))
+      nextTo = to.map(id => (id === partner ? playerId : id))
+      pushUndoRef.current?.(`${getPlayerName(playerId)} ↔ ${getPlayerName(partner)}`)
+    }
+    setTeamWhite(fromTeam === 'white' ? nextFrom : nextTo)
+    setTeamBlack(fromTeam === 'white' ? nextTo : nextFrom)
+    setWinner('')
+  }, [teamWhite, teamBlack, teamSize, statsById, getPlayerName])
+
   // ── Undo (one level) ──
   // Mirrors live state so snapshots never capture a stale closure.
   const stateRef = useRef({})
   stateRef.current = {
     matchFormat, selectedPlayers, teamWhite, teamBlack, matchPositions,
-    winner, scoreWhite, scoreBlack, preserveCaptains,
-    lockedWhiteCaptain, lockedBlackCaptain, tvBoardLayout,
+    winner, scoreWhite, scoreBlack, tvBoardLayout,
   }
 
   const [undoEntry, setUndoEntry] = useState(null)
@@ -373,22 +372,16 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
     setWinner(s.winner)
     setScoreWhite(s.scoreWhite)
     setScoreBlack(s.scoreBlack)
-    setPreserveCaptains(s.preserveCaptains)
-    setLockedWhiteCaptain(s.lockedWhiteCaptain)
-    setLockedBlackCaptain(s.lockedBlackCaptain)
     setTvBoardLayout(s.tvBoardLayout)
     setUndoEntry(null)
     showToast('success', `Se deshizo: ${undoEntry.label}`)
   }, [undoEntry, showToast])
 
   // ── Clear helpers ──
-  /* Wipes everything: pool, teams, positions, captains, result. */
+  /* Wipes everything: pool, teams, positions, result. */
   const clearSelectedPlayers = useCallback(() => {
     pushUndo('Vaciar convocatoria')
     setSelectedPlayers([])
-    setPreserveCaptains(false)
-    setLockedWhiteCaptain('')
-    setLockedBlackCaptain('')
     setTeamWhite([])
     setTeamBlack([])
     setMatchPositions({})
@@ -412,8 +405,6 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
     setScoreWhite(scoreBlack)
     setScoreBlack(scoreWhite)
     setWinner(w => (w === 'white' ? 'black' : w === 'black' ? 'white' : w))
-    setLockedWhiteCaptain(lockedBlackCaptain)
-    setLockedBlackCaptain(lockedWhiteCaptain)
     // Mirror the chalkboard so each side keeps its half of the pitch
     setTvBoardLayout(prev => {
       const next = {}
@@ -423,7 +414,7 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
       return next
     })
     showToast('success', 'Equipos intercambiados')
-  }, [teamWhite, teamBlack, scoreWhite, scoreBlack, lockedWhiteCaptain, lockedBlackCaptain, pushUndo, showToast])
+  }, [teamWhite, teamBlack, scoreWhite, scoreBlack, pushUndo, showToast])
 
   // ── Draft persistence: survive a reload / PWA restart ──
   const [restorableDraft, setRestorableDraft] = useState(null)
@@ -440,18 +431,35 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
     }
   }, [])
 
+  /* The form opens already filled in from the last match. Until someone changes
+     it, that is a suggestion and not work in progress: it must neither be saved
+     as a draft nor replace the draft that is waiting to be recovered. */
+  const formSignature = JSON.stringify([
+    matchDate, matchTime, matchVenue, matchFormat, selectedPlayers,
+    teamWhite, teamBlack, matchPositions, scoreWhite, scoreBlack, winner,
+  ])
+  const [untouchedSignature, setUntouchedSignature] = useState(null)
+  const [prefillCount, setPrefillCount] = useState(0)
+  const draftTimerRef = useRef(null)
+  const signatureRef = useRef(formSignature)
+  signatureRef.current = formSignature
+  const formIsUntouched = !editingMatchId && formSignature === untouchedSignature
+
+  useEffect(() => {
+    if (prefillCount > 0) setUntouchedSignature(signatureRef.current)
+  }, [prefillCount])
+
   useEffect(() => {
     // Never overwrite a stored draft with an empty form, otherwise offering
     // "retomar borrador" would destroy the very thing it offers.
-    if (editingMatchId) return
+    if (editingMatchId || formIsUntouched) return
     if (selectedPlayers.length === 0 && !matchDate) return
-    const timer = setTimeout(() => {
+    const timer = draftTimerRef.current = setTimeout(() => {
       try {
         localStorage.setItem(DRAFT_KEY, JSON.stringify({
           savedAt: Date.now(),
           matchDate, matchTime, matchVenue, matchFormat,
           selectedPlayers, teamWhite, teamBlack, matchPositions,
-          lockedWhiteCaptain, lockedBlackCaptain, preserveCaptains,
           scoreWhite, scoreBlack, winner,
         }))
       } catch {
@@ -460,9 +468,8 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
     }, 400)
     return () => clearTimeout(timer)
   }, [
-    editingMatchId, matchDate, matchTime, matchVenue, matchFormat,
+    editingMatchId, formIsUntouched, matchDate, matchTime, matchVenue, matchFormat,
     selectedPlayers, teamWhite, teamBlack, matchPositions,
-    lockedWhiteCaptain, lockedBlackCaptain, preserveCaptains,
     scoreWhite, scoreBlack, winner,
   ])
 
@@ -490,9 +497,6 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
     setMatchPositions(Object.fromEntries(
       Object.entries(d.matchPositions || {}).filter(([pid]) => allowed.has(pid)),
     ))
-    setPreserveCaptains(!!d.preserveCaptains)
-    setLockedWhiteCaptain(allowed.has(d.lockedWhiteCaptain) ? d.lockedWhiteCaptain : '')
-    setLockedBlackCaptain(allowed.has(d.lockedBlackCaptain) ? d.lockedBlackCaptain : '')
     setScoreWhite(d.scoreWhite || '')
     setScoreBlack(d.scoreBlack || '')
     setWinner(d.winner || '')
@@ -503,23 +507,6 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
   const applyLastConvocatoria = useCallback(() => {
     if (lastConvocatoria) applyPreset(lastConvocatoria)
   }, [lastConvocatoria, applyPreset])
-
-  const applySuggestedSchedule = useCallback(() => {
-    if (!suggestedSchedule) return
-    setMatchDate(suggestedSchedule.date)
-    if (suggestedSchedule.time) setMatchTime(suggestedSchedule.time)
-  }, [suggestedSchedule])
-
-  // ── Captain handlers ──
-  const handleWhiteCaptainChange = useCallback((playerId) => {
-    if (playerId && playerId === lockedBlackCaptain) setLockedBlackCaptain('')
-    setLockedWhiteCaptain(playerId)
-  }, [lockedBlackCaptain])
-
-  const handleBlackCaptainChange = useCallback((playerId) => {
-    if (playerId && playerId === lockedWhiteCaptain) setLockedWhiteCaptain('')
-    setLockedBlackCaptain(playerId)
-  }, [lockedWhiteCaptain])
 
   // ── Balance score ──
   const getPlayerBalanceScore = useCallback(
@@ -603,28 +590,8 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
   const historicalDraftLinks = useMemo(() => computeDraftLinks(matches), [matches])
 
   // ── Auto-balance (improved: best-of-N with greedy seed) ──
-  /* Adapters over src/utils/teamBalancer.js. They keep the signatures the rest
-     of this hook already calls — entries of `{ playerId, score }` in, entries
-     out — so the extraction changed no call site. */
-  const buildGreedyTeams = useCallback((scoredPlayers, pinnedWhite, pinnedBlack) => {
-    const scoreByIdFor = new Map(scoredPlayers.map(e => [e.playerId, e.score]))
-    const entryFor = pid => ({ playerId: pid, score: scoreByIdFor.get(pid) ?? getPlayerBalanceScore(pid) })
-    const result = greedyTeams({
-      order: scoredPlayers.map(e => e.playerId),
-      pinnedWhite: pinnedWhite.map(e => e.playerId),
-      pinnedBlack: pinnedBlack.map(e => e.playerId),
-      teamSize,
-      scoreOf: pid => scoreByIdFor.get(pid) ?? getPlayerBalanceScore(pid),
-      positionOf,
-    })
-    return {
-      white: result.white.map(entryFor),
-      black: result.black.map(entryFor),
-      wScore: result.whiteScore,
-      bScore: result.blackScore,
-    }
-  }, [teamSize, positionOf, getPlayerBalanceScore])
-
+  /* Adapter over src/utils/teamBalancer.js. It keeps the signature the rest of
+     this hook already calls. */
   const evaluateSplit = useCallback((whiteIds, blackIds) => scoreSplit({
     whiteIds,
     blackIds,
@@ -639,7 +606,9 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
      has not caught up by the time the balancer has to run on the new values.
      `undoLabel: null` lets the caller own the undo entry. */
   const suggestBalancedTeams = useCallback((options = {}) => {
-    const { preserveLockedCaptains, constraints, poolOverride, positionsOverride } = options
+    const { constraints, poolOverride, positionsOverride, silent = false } = options
+    const size = options.teamSizeOverride || teamSize
+    const needed = size * 2
     const undoLabel = 'undoLabel' in options ? options.undoLabel : 'Auto-balance'
     const positionLookup = positionsOverride
       ? (playerId) => positionsOverride[playerId] || ''
@@ -647,31 +616,16 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
     const basePositions = positionsOverride || matchPositions
     const validIds = new Set(players.map(p => p.id))
     const pool = Array.from(new Set(poolOverride || selectedPlayers)).filter(id => validIds.has(id))
-    const shouldPreserve = preserveLockedCaptains ?? preserveCaptains
 
-    if (pool.length !== requiredPlayers) {
-      showToast('error', `Selecciona exactamente ${requiredPlayers} jugadores antes de armar equipos`)
+    if (pool.length !== needed) {
+      if (!silent) showToast('error', `Selecciona exactamente ${needed} jugadores antes de armar equipos`)
       return
     }
-    if (shouldPreserve && lockedWhiteCaptain && lockedWhiteCaptain === lockedBlackCaptain) {
-      showToast('error', 'No puedes bloquear el mismo capitán en ambos equipos')
-      return
-    }
-
     if (undoLabel) pushUndo(undoLabel)
 
     const sortedPool = [...pool].sort(
       (a, b) => getPlayerBalanceScore(b) - getPlayerBalanceScore(a) || a.localeCompare(b)
     )
-
-    const pinnedW = []
-    const pinnedB = []
-    if (shouldPreserve && lockedWhiteCaptain && pool.includes(lockedWhiteCaptain)) {
-      pinnedW.push(lockedWhiteCaptain)
-    }
-    if (shouldPreserve && lockedBlackCaptain && pool.includes(lockedBlackCaptain)) {
-      pinnedB.push(lockedBlackCaptain)
-    }
 
     /* The first candidate is the sorted greedy seed, the rest are random
        shuffles — same 1 + 40 search the hook has always run. */
@@ -681,19 +635,29 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
       return [...ids].sort(() => Math.random() - 0.5)
     }
 
-    const best = pickBestSplit({
+    const search = (iterations, shuffle) => pickBestSplit({
       pool: sortedPool,
-      pinnedWhite: pinnedW,
-      pinnedBlack: pinnedB,
-      teamSize,
+      pinnedWhite: [],
+      pinnedBlack: [],
+      teamSize: size,
       scoreOf: getPlayerBalanceScore,
       positionOf: positionLookup,
       probabilityOf: (white, black) =>
         calculateTeamProbability({ teamWhite: white, teamBlack: black }),
-      iterations: BEST_OF_N_ITERATIONS + 1,
-      shuffle: seedThenShuffle,
+      iterations,
+      shuffle,
       constraints,
     })
+
+    let best = search(BEST_OF_N_ITERATIONS + 1, seedThenShuffle)
+    /* "Mezclar otra vez" has to change something. The full search keeps landing
+       on the same best split, so look for the best one among fewer candidates
+       until it differs from what is on screen. */
+    const onScreen = { white: teamWhite, black: teamBlack }
+    if (options.different) {
+      const random = ids => [...ids].sort(() => Math.random() - 0.5)
+      for (let i = 0; i < 12 && isSameSplit(best, onScreen); i++) best = search(6, random)
+    }
     const bestWhiteIds = best.white
     const bestBlackIds = best.black
 
@@ -715,27 +679,35 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
     setMatchPositions(retained)
     setWinner('')
 
-    const diff = Math.abs(
-      bestWhiteIds.reduce((s, id) => s + getPlayerBalanceScore(id), 0) -
-      bestBlackIds.reduce((s, id) => s + getPlayerBalanceScore(id), 0),
-    ).toFixed(1)
-    const rolePenalty = (
-      rolePenaltyFor(bestWhiteIds.map(positionLookup), teamSize) +
-      rolePenaltyFor(bestBlackIds.map(positionLookup), teamSize)
-    ).toFixed(2)
-    const lockTag = shouldPreserve ? ' · capitanes bloqueados' : ''
     /* `success` even when a constraint went unmet: the split is valid and
        applied, and only .toast.success / .toast.error have styles. The caveat
        rides in the message. */
     const constraintTag = best.constraintsMet === false ? ' · no se pudo cumplir una restricción' : ''
-    showToast('success', `Equipos sugeridos (${BEST_OF_N_ITERATIONS} combinaciones)${lockTag} · diff ${diff} · roles ${rolePenalty}${constraintTag}`)
+    if (!silent) showToast('success', `Equipos armados${constraintTag}`)
   }, [
-    players, selectedPlayers, requiredPlayers, teamSize,
-    preserveCaptains, lockedWhiteCaptain, lockedBlackCaptain,
+    players, selectedPlayers, teamSize, teamWhite, teamBlack,
     getPlayerBalanceScore, matchPositions, positionOf,
     calculateTeamProbability, playerFrequentPositions, showToast, pushUndo,
   ])
 
+  /* The roster just got complete. With no teams yet, balance them; with teams
+     already made, the newcomer takes the spot that is free and nobody else
+     moves. */
+  armTeamsRef.current = (pool) => {
+    if (teamWhite.length === 0 && teamBlack.length === 0) {
+      suggestBalancedTeams({
+        poolOverride: pool,
+        positionsOverride: { ...playerFrequentPositions, ...matchPositions },
+        undoLabel: null,
+        silent: true,
+      })
+      return
+    }
+    const filled = fillVacancies({ pool, white: teamWhite, black: teamBlack, teamSize })
+    setTeamWhite(filled.white)
+    setTeamBlack(filled.black)
+    pool.forEach(autoAssignPosition)
+  }
 
   // ── Live draft insights (teams summary, no swaps) ──
   const liveDraftBase = useMemo(() => {
@@ -806,7 +778,10 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
     const completionPct = requiredPlayers > 0 ? Math.min(100, (selectedPlayers.length / requiredPlayers) * 100) : 0
     const assignmentPct = requiredPlayers > 0 ? Math.min(100, (assignedCount / requiredPlayers) * 100) : 0
     const completionFactor = 0.55 + 0.45 * (assignmentPct / 100)
-    const rawScore = 100 - (probabilityGap * 0.95) - (powerGapPct * 0.7) - (rolePenalty * 6)
+    /* How even the two teams are, and only that. Counting missing positions here
+       showed "Desbalanceado" next to a 50%–50% whenever nobody had one; roles
+       get their own notice below. */
+    const rawScore = 100 - (probabilityGap * 0.95) - (powerGapPct * 0.7)
     const balanceScore = Math.max(0, Math.min(100, Math.round(rawScore * completionFactor)))
 
     const getBalanceBand = (s) => {
@@ -833,16 +808,17 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
     const whiteDuelPct = duelTotal > 0 ? (duo.whiteWins / duelTotal) * 100 : 50
 
     const alerts = []
-    if (teamWhite.length === teamSize && white.missingRoles.includes('Portero'))
+    if (teamWhite.length === teamSize && white.withoutPosition === 0 && white.missingRoles.includes('Portero'))
       alerts.push({ tone: 'warning', text: 'Equipo blanco sin Portero asignado.' })
-    if (teamBlack.length === teamSize && black.missingRoles.includes('Portero'))
+    if (teamBlack.length === teamSize && black.withoutPosition === 0 && black.missingRoles.includes('Portero'))
       alerts.push({ tone: 'warning', text: 'Equipo negro sin Portero asignado.' })
     if (teamWhite.length === teamSize && teamBlack.length === teamSize && probabilityGap >= 20)
       alerts.push({ tone: 'danger', text: `Ventaja marcada del equipo ${probability.white > probability.black ? 'blanco' : 'negro'} (${Math.max(probability.white, probability.black)}%).` })
     if (teamWhite.length === teamSize && teamBlack.length === teamSize && balanceScore < 65)
-      alerts.push({ tone: 'danger', text: 'El balance general está bajo; revisa cambios o aplica un swap sugerido.' })
-    if (rolePenalty >= 2)
-      alerts.push({ tone: 'warning', text: 'Las posiciones están afectando el balance. Ajusta roles o usa un swap.' })
+      alerts.push({ tone: 'danger', text: 'Los equipos no están parejos. Prueba con "Mezclar otra vez".' })
+    const everyoneHasRole = white.withoutPosition === 0 && black.withoutPosition === 0
+    if (everyoneHasRole && Math.max(white.coverage.Portero, black.coverage.Portero) > 1)
+      alerts.push({ tone: 'warning', text: 'Un equipo tiene más de un portero. Revisa las posiciones.' })
 
     return {
       white, black, probability, probabilityGap, powerGapPct, rolePenalty,
@@ -1130,98 +1106,6 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
     return [...wPlayers, ...bPlayers]
   }, [ensureTvBoardLayout, tvBoardLayout, teamWhite, teamBlack, matchPositions])
 
-  // ── Poll: generate 3 options ──
-  const generatePollOptions = useCallback(() => {
-    if (selectedPlayers.length !== requiredPlayers) {
-      showToast('error', `Selecciona ${requiredPlayers} jugadores primero`)
-      return null
-    }
-
-    const validIds = new Set(players.map(p => p.id))
-    const pool = Array.from(new Set(selectedPlayers)).filter(id => validIds.has(id))
-    const scored = pool.map(pid => ({ playerId: pid, score: getPlayerBalanceScore(pid) }))
-
-    const pinnedW = []
-    const pinnedB = []
-
-    const generateOne = () => {
-      const shuffled = [...scored].sort(() => Math.random() - 0.5)
-      const result = buildGreedyTeams(shuffled, pinnedW, pinnedB)
-      const wIds = result.white.map(e => e.playerId)
-      const bIds = result.black.map(e => e.playerId)
-      const balance = evaluateSplit(wIds, bIds)
-      const prob = calculateTeamProbability({ teamWhite: wIds, teamBlack: bIds })
-
-      const positions = {}
-      wIds.forEach(pid => { if (playerFrequentPositions[pid]) positions[pid] = playerFrequentPositions[pid] })
-      bIds.forEach(pid => { if (playerFrequentPositions[pid]) positions[pid] = playerFrequentPositions[pid] })
-
-      return {
-        teamWhite: wIds,
-        teamBlack: bIds,
-        positions,
-        balanceScore: Math.max(0, Math.min(100, Math.round(balance))),
-        probability: { white: prob.white || 50, black: prob.black || 50 },
-        votes: 0,
-        label: '',
-      }
-    }
-
-    const options = []
-    const seen = new Set()
-    let attempts = 0
-    while (options.length < 3 && attempts < 120) {
-      attempts++
-      const opt = generateOne()
-      const key = [...opt.teamWhite].sort().join(',')
-      if (!seen.has(key)) {
-        seen.add(key)
-        options.push(opt)
-      }
-    }
-
-    while (options.length < 3) options.push(generateOne())
-    options.sort((a, b) => b.balanceScore - a.balanceScore)
-
-    return options
-  }, [
-    selectedPlayers, requiredPlayers, players, getPlayerBalanceScore,
-    buildGreedyTeams, evaluateSplit, calculateTeamProbability,
-    playerFrequentPositions, showToast,
-  ])
-
-  const createTeamPoll = useCallback(async (options) => {
-    if (!options || options.length === 0) return null
-
-    const playerNames = {}
-    players.forEach(p => { playerNames[p.id] = p.name })
-
-    const pollId = `poll_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
-
-    const pollData = {
-      type: 'teamPoll',
-      title: `Partido ${matchFormat} — ¿Cuál armado prefieres?`,
-      matchDate: matchDate || '',
-      matchTime: matchTime || '',
-      matchVenue: matchVenue || 'LUKTO',
-      matchFormat,
-      teamSize,
-      options,
-      playerNames,
-      totalVotes: 0,
-      createdAt: new Date().toISOString(),
-    }
-
-    try {
-      await setDoc(doc(db, 'matches', pollId), pollData)
-      return pollId
-    } catch (e) {
-      console.error('Error creating poll:', e)
-      showToast('error', 'Error al crear la encuesta. Verifica que estés logueado.')
-      return null
-    }
-  }, [players, matchFormat, matchDate, matchTime, matchVenue, teamSize, showToast])
-
   // ── Save match (with loading state + error handling) ──
   const handleAddMatch = useCallback(async () => {
     if (!matchDate) { showToast('error', 'Completa la fecha del partido'); return }
@@ -1251,16 +1135,17 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
     const kickoff = getMatchStartDate({ date: matchDate, time: matchTime })
     const matchData = {
       date: matchDate, time: matchTime || '', venue: matchVenue,
-      // Stored with new matches so predictions can be securely validated on
-      // the free Firebase plan without trusting the browser's clock.
+      // Lets the security rules check the start time without trusting the
+      // browser's clock.
       kickoffAt: kickoff ? Timestamp.fromDate(kickoff) : null,
       matchFormat, teamSize,
       playerPool: [...selectedPlayers],
-      captains: { white: lockedWhiteCaptain || '', black: lockedBlackCaptain || '' },
       teamWhite: [...teamWhite], teamBlack: [...teamBlack],
       positions: { ...matchPositions },
       scoreWhite: hasScore ? nScoreW : null, scoreBlack: hasScore ? nScoreB : null,
-      winner: resolvedWinner, ratingsOpen: true,
+      winner: resolvedWinner,
+      // Editing must not reopen ratings an admin already closed
+      ratingsOpen: matches.find(m => m.id === editingMatchId)?.ratingsOpen !== false,
     }
 
     setSaving(true)
@@ -1287,7 +1172,7 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
     matchDate, matchTime, matchVenue, matchFormat, teamSize,
     selectedPlayers, requiredPlayers, teamWhite, teamBlack,
     matchPositions, scoreWhite, scoreBlack, winner,
-    lockedWhiteCaptain, lockedBlackCaptain, editingMatchId,
+    editingMatchId,
     matches, showToast, logActivity,
   ])
 
@@ -1304,9 +1189,6 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
     setSelectedPlayers([])
     setScoreWhite('')
     setScoreBlack('')
-    setPreserveCaptains(false)
-    setLockedWhiteCaptain('')
-    setLockedBlackCaptain('')
     setTeamWhite([])
     setTeamBlack([])
     setMatchPositions({})
@@ -1314,16 +1196,18 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
     setEditingMatchId(null)
     setPoolSearch('')
     setUndoEntry(null)
+    // A pending autosave would bring the saved match back as a draft
+    clearTimeout(draftTimerRef.current)
     try { localStorage.removeItem(DRAFT_KEY) } catch { /* ignore */ }
   }, [])
 
-  /* "+Partido" must always land on a blank form. Switching tabs used to leave
-     whatever was in the builder — including a past match opened for editing,
-     which meant you could overwrite it thinking you were creating a new one.
-     Unsaved work isn't lost: it's stashed as a recoverable draft. */
+  /* "+Partido" always starts over, filled in from the last match: next usual
+     date, same place, same people, teams already balanced. Whatever was in the
+     builder is not lost — real work is stashed as a recoverable draft, and a
+     draft that was already waiting stays waiting. */
   const startNewMatch = useCallback(() => {
     const current = stateRef.current
-    const worthKeeping = !editingMatchId && current.selectedPlayers.length > 0
+    const worthKeeping = !editingMatchId && !formIsUntouched && current.selectedPlayers.length > 0
 
     const stash = worthKeeping
       ? {
@@ -1334,24 +1218,43 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
           teamWhite: current.teamWhite,
           teamBlack: current.teamBlack,
           matchPositions: current.matchPositions,
-          lockedWhiteCaptain: current.lockedWhiteCaptain,
-          lockedBlackCaptain: current.lockedBlackCaptain,
-          preserveCaptains: current.preserveCaptains,
           scoreWhite: current.scoreWhite,
           scoreBlack: current.scoreBlack,
           winner: current.winner,
         }
-      : null
+      : restorableDraft
 
     resetMatchForm()
 
     if (stash) {
       try { localStorage.setItem(DRAFT_KEY, JSON.stringify(stash)) } catch { /* ignore */ }
-      setRestorableDraft(stash)
-    } else {
-      setRestorableDraft(null)
     }
-  }, [editingMatchId, matchDate, matchTime, matchVenue, resetMatchForm])
+    setRestorableDraft(stash || null)
+
+    setPrefillCount(n => n + 1)
+    if (suggestedSchedule) {
+      setMatchDate(suggestedSchedule.date)
+      setMatchTime(suggestedSchedule.time)
+    }
+    if (lastConvocatoria) {
+      const size = getFormatTeamSize(lastConvocatoria.format)
+      const pool = lastConvocatoria.playerIds.slice(0, size * 2)
+      if (lastConvocatoria.venue) setMatchVenue(lastConvocatoria.venue)
+      setMatchFormat(lastConvocatoria.format)
+      setSelectedPlayers(pool)
+      suggestBalancedTeams({
+        poolOverride: pool,
+        positionsOverride: playerFrequentPositions,
+        teamSizeOverride: size,
+        undoLabel: null,
+        silent: true,
+      })
+    }
+  }, [
+    editingMatchId, formIsUntouched, matchDate, matchTime, matchVenue, restorableDraft,
+    suggestedSchedule, lastConvocatoria, playerFrequentPositions,
+    resetMatchForm, suggestBalancedTeams,
+  ])
 
   // ── Open edit match ──
   const openEditMatch = useCallback((match) => {
@@ -1370,9 +1273,6 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
     setSelectedPlayers(normalized)
     setScoreWhite(match.scoreWhite === null || match.scoreWhite === undefined ? '' : String(match.scoreWhite))
     setScoreBlack(match.scoreBlack === null || match.scoreBlack === undefined ? '' : String(match.scoreBlack))
-    setPreserveCaptains(!!(match.captains?.white || match.captains?.black))
-    setLockedWhiteCaptain(allowed.has(match.captains?.white) ? match.captains.white : '')
-    setLockedBlackCaptain(allowed.has(match.captains?.black) ? match.captains.black : '')
     setTeamWhite([...(match.teamWhite || [])].filter(id => allowed.has(id)).slice(0, nextTeamSize))
     setTeamBlack([...(match.teamBlack || [])].filter(id => allowed.has(id)).slice(0, nextTeamSize))
     setMatchPositions(() => {
@@ -1399,12 +1299,11 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
     selectedPlayers,
     scoreWhite, setScoreWhite,
     scoreBlack, setScoreBlack,
-    preserveCaptains, setPreserveCaptains,
-    lockedWhiteCaptain, lockedBlackCaptain,
     teamWhite, teamBlack,
     matchPositions, setMatchPositions,
     winner, setWinner,
     editingMatchId,
+    formIsUntouched,
     saving,
 
     // Pool search
@@ -1418,6 +1317,7 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
     handleMatchFormatChange,
     handlePoolPlayerToggle,
     handlePlayerToggle,
+    movePlayer,
     clearSelectedPlayers,
     clearCurrentTeams,
     swapTeamColors,
@@ -1432,15 +1332,11 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
     discardDraft,
 
     // Shortcuts
-    suggestedSchedule,
-    applySuggestedSchedule,
     lastConvocatoria,
     applyLastConvocatoria,
 
     // Strength model (same one the balancer uses)
     playerPowerMap,
-    handleWhiteCaptainChange,
-    handleBlackCaptainChange,
     suggestBalancedTeams,
     applyAssistantAction,
     applySwapSuggestion,
@@ -1474,10 +1370,6 @@ export const useMatchBuilder = ({ showToast, logActivity }) => {
     handleTvPointerDown,
     handleTvPitchPointerDown,
     handleTvOverlayClick,
-
-    // Poll generation
-    generatePollOptions,
-    createTeamPoll,
 
     // Shared utils (for App.jsx positionAnalytics etc.)
     calculateTeamProbability,

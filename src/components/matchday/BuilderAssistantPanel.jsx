@@ -72,7 +72,7 @@ export const ARM_PROMPT =
   'reparto en una acción. Explica en dos o tres frases por qué los armaste así.'
 
 export const BuilderAssistantPanel = ({ mb, open, onOpenChange, armRequest }) => {
-  const { players, matches, ratings, predictions, timeFilter, userPlayer } = useApp()
+  const { players, matches, ratings, timeFilter, userPlayer } = useApp()
   const { stats, filteredStats, getFilteredMatches } = useStats()
   const [resolved, setResolved] = useState({})
 
@@ -89,7 +89,6 @@ export const BuilderAssistantPanel = ({ mb, open, onOpenChange, armRequest }) =>
       matches: timeFilter === 'all' ? matches : getFilteredMatches,
       allMatches: matches,
       ratings,
-      predictions,
       timeFilter,
       userPlayerId: userPlayer,
     })
@@ -105,7 +104,7 @@ export const BuilderAssistantPanel = ({ mb, open, onOpenChange, armRequest }) =>
       teamWhite: mb.teamWhite,
       teamBlack: mb.teamBlack,
     })
-  }, [players, matches, ratings, predictions, timeFilter, userPlayer, stats, filteredStats, getFilteredMatches, mb])
+  }, [players, matches, ratings, timeFilter, userPlayer, stats, filteredStats, getFilteredMatches, mb])
 
   const validateAction = useCallback(
     accion =>
@@ -123,7 +122,7 @@ export const BuilderAssistantPanel = ({ mb, open, onOpenChange, armRequest }) =>
   const assistant = useAiAssistant({ mode: 'builder', buildFacts, validateAction })
 
   const fallbackToBalancer = useCallback(() => {
-    mb.suggestBalancedTeams({ preserveLockedCaptains: mb.preserveCaptains })
+    mb.suggestBalancedTeams()
   }, [mb])
 
   /* «Armar con Claude»: una petición con un identificador que sube de número,
